@@ -45,11 +45,11 @@ async function draw() {
   entry = history.state?.n || ++serial;
   history.replaceState({ n: entry }, '');
   shown?.stop();
-  const timers = [];
+  const timers = new Set();
   // A screen may still be loading when the next one is opened: what it does after that must have no effect.
-  const ends = [], view = { alive: true, back,
-    every(ms, fn) { if (view.alive) timers.push(setInterval(() => { if (!document.hidden) fn(); }, ms)); },
-    end(fn) { if (view.alive) ends.push(fn); else fn(); },
+  const ends = new Set(), view = { alive: true, back,
+    every(ms, fn) { if (view.alive) { const t = setInterval(() => { if (!document.hidden) fn(); }, ms); timers.add(t); return () => { clearInterval(t); timers.delete(t); }; } return () => {}; },
+    end(fn) { if (view.alive) ends.add(fn); else fn(); return () => ends.delete(fn); },
     enter(t, blur) { if (view.alive) enter(t, blur); }, name(s) { if (view.alive) document.title = `${s} · Kopyo`; } };
   shown = { stop() { if (!view.alive) return; view.alive = false; timers.forEach(clearInterval); ends.forEach(f => f()); } };
   document.querySelectorAll('dialog').forEach(d => d.close());

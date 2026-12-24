@@ -107,7 +107,7 @@ class FakeQbit:
 class FakeTelerouter:
     def __init__(self):
         self.created, self.closed, self.state, self.turns = [], [], "working", 0
-        self.machines = [{"name": "agents"}]
+        self.machines = [{"id": "a1", "name": "agents"}]
 
     def __call__(self, r):
         p = r.url.path
@@ -115,6 +115,8 @@ class FakeTelerouter:
             return J({"detail": "no"}, 401)
         if p == "/v1/machines":
             return J({"machines": self.machines})
+        if p == "/v1/sessions" and r.method == "GET":
+            return J({"sessions": [{"id": f"s_{i}", "name": b["name"], "state": self.state} for i, b in enumerate(self.created, 1) if f"s_{i}" not in self.closed]})
         if p == "/v1/sessions":
             self.created.append(json.loads(r.content))
             return J({"id": f"s_{len(self.created)}", "name": "x", "machine": "agents", "folder": "f", "state": "working", "turns": 0})

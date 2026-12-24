@@ -61,6 +61,8 @@ class Arr:
         self.ctx, self.kind = ctx, kind                              # kind: movie | show
         self.name = "Radarr" if kind == "movie" else "Sonarr"
         self.http = client(ctx)
+        self._list: tuple[float, tuple, list[dict]] = (0.0, (), [])
+        self._listing = asyncio.Lock()
 
     @property
     def cfg(self) -> ArrConfig:
@@ -105,9 +107,18 @@ class Arr:
     async def items(self) -> list[dict]:
         return rows(await self.call("GET", "/movie" if self.kind == "movie" else "/series"))
 
+    async def _recent_items(self) -> list[dict]:
+        """items(), at most a minute old: a scan asks once for every title it can't place."""
+        async with self._listing:
+            at, whose, items = self._list
+            if whose != (self.cfg.url, self.cfg.api_key) or time.monotonic() - at > 60:
+                whose, items = (self.cfg.url, self.cfg.api_key), await self.items()
+                self._list = (time.monotonic(), whose, items)
+            return items
+
     async def details(self, imdb: str) -> dict | None:
         """A title in the catalogue's shape (see meta.card), from what the service knows about it."""
-        hit = next((i for i in await self.items() if i.get("imdbId") == imdb), None)
+        hit = next((i for i in await self._recent_items() if i.get("imdbId") == imdb), None)
         if not hit:
             try:
                 hit = await self._lookup(imdb, 0)
@@ -135,7 +146,7 @@ class Arr:
             ids = {str(h.get("imdbId") or "") for h in hits if abs(num(h.get("year")) - year) <= 1 and
                    names & {norm(str(h.get("title") or "")), norm(str(h.get("originalTitle") or ""))}} - {""}
             return ids.pop() if len(ids) == 1 else ""
-        found = pick(await self.items())
+        found = pick(await self._recent_items())
         for w in wanted if not found else []:
             found = found or pick(rows(await self.call("GET", "/movie/lookup" if self.kind == "movie" else "/series/lookup", params={"term": w})))
         return found

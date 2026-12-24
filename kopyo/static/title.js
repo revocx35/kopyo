@@ -13,7 +13,7 @@ export async function title(v, key) {
   const findRequest = async () => { r = (await get('/api/requests' + (me.user.role === 'admin' ? '?all=1' : ''))).requests.find(x => x.key === key && (open(x) || x.state === 'failed')) || null; };
   [t] = await Promise.all([get(url), findRequest()]);
   v.name(t.title);
-  const top = h('section.info'), facts = h('.facts-line'), about = h('p.about'), acts = h('.acts'), asked = h('.askwrap'), left = h('.col'), right = h('.col'), more = h('.shelves');
+  const top = h('section.info'), facts = h('.facts-line'), about = h('p.about'), acts = h('.acts'), asked = h('.askwrap'), left = h('.col'), right = h('.col'), more = h('.shelves'), duo = h('.duo');
   const reload = async () => { [t] = await Promise.all([get(url), findRequest()]); if (v.alive) paint(); };
 
   const head = () => {
@@ -28,12 +28,21 @@ export async function title(v, key) {
     acts.lastChild?.classList.contains('is') && acts.lastChild.setAttribute('title', 'Mark as not watched');
     fill(asked, r && h('.asked.card', h('.askhead', h('b', seasonsText(r) || 'Download'), route(r)), open(r) && h('.bar', h('i', { width: `${r.progress * 100}%` })), h('p' + (r.state === 'failed' ? '.warn' : ''), status(r)), requestButtons(r, reload)));
   };
-  const paint = () => { head(); fill(left, isShow(t) ? episodes(t, reload) : credits(t)); };
+  // Beside the episodes: rebuilt only when files came or went, so a choice of language is not lost every few seconds.
+  let had = '', drop = null;
+  const side = () => {
+    const now = `${t.in_library}/${t.imdb}/${(t.episodes || []).filter(e => e.media_id).map(e => e.media_id)}`;
+    if (now === had) return;
+    had = now; drop?.(); drop = null;
+    const place = t.in_library && t.imdb && h('section.panel.subs.waiting', h('h3', ico('cc'), 'Subtitles'));
+    fill(right, place, isShow(t) && credits(t));
+    if (place) subtitles(v, t).then(s => { if (had !== now) s?.drop(); else if (s) { place.replaceWith(s.el); drop = s.drop; } else place.remove(); });
+  };
+  const paint = () => { head(); side(); fill(left, isShow(t) ? episodes(t, reload) : credits(t));
+    const cols = [left, right].filter(c => c.children.length);
+    duo.hidden = !cols.length; duo.classList.toggle('solo', cols.length < 2); fill(duo, cols); };
   top.append(logo(t), facts, about, acts, asked);
   paint();
-  const subs = t.in_library && t.imdb, info = isShow(t) && credits(t);
-  if (subs) { const place = h('section.panel.subs.waiting', h('h3', ico('cc'), 'Subtitles')); right.append(place); subtitles(v, t).then(el => { if (el) place.replaceWith(el); else place.remove(); }); }
-  if (info) right.append(info);
   v.enter(t);
   get(url + '/similar').then(({ titles }) => { if (v.alive && titles.length > 3) more.append(shelf(v, 'More like this', titles.map(x => tile(x)), { note: 'From your library' })); }).catch(() => { /* nothing is missing without it */ });
   v.every(4000, async () => {
@@ -44,8 +53,7 @@ export async function title(v, key) {
     if (now !== was && (!r || !open(r) || r.progress === 1)) await reload().catch(() => {}); else if (!asked.contains(document.activeElement) || !document.activeElement.disabled) head();
     was = now;
   });
-  const cols = [left, right].filter(c => c.children.length);
-  return h('main.tpage', { onkeydown: arrows }, top, cols.length > 0 && h('.duo' + (cols.length < 2 ? '.solo' : ''), cols), more);
+  return h('main.tpage', { onkeydown: arrows }, top, duo, more);
 }
 const credits = t => {
   const list = [[t.director?.length > 1 ? 'Directors' : 'Director', t.director], ['Cast', t.cast], ['Genres', t.genres]].filter(([, x]) => x?.length);
@@ -100,6 +108,6 @@ async function subtitles(v, t) {
   fill(el, h('h3', ico('cc'), 'Subtitles'), h('.line', select(Object.entries(s.names), lang, x => { lang = x; }, 'Language'),
     seasons.length > 1 && select([['', 'All seasons'], ...seasons.map(n => [n, n ? `Season ${n}` : 'Specials'])], '', x => { where = x; go.textContent = label(); }, 'Seasons'), go), list, say);
   show();
-  v.every(4000, async () => { if (s.languages.some(x => x.working)) { try { s = await get(url); if (v.alive) show(); } catch { /* next time */ } } });
-  return el;
+  const drop = v.every(4000, async () => { if (s.languages.some(x => x.working)) { try { s = await get(url); if (v.alive) show(); } catch { /* next time */ } } });
+  return { el, drop };
 }

@@ -398,6 +398,59 @@ def test_telerouters_agents_can_be_chosen(rig, admin):
     assert rig.acq.adm.db.request(job)["state"] == "failed"
 
 
+def test_a_start_cut_off_by_a_restart(rig, admin):
+    r = rig.ask()
+    rig.turn()
+    admin.post(f"/api/admin/requests/{r['id']}/adm")
+    rig.work()
+    db, job = rig.acq.adm.db, rig.get(r["id"])["jobs"][0]
+    db.x("UPDATE requests SET session_id='', state='starting' WHERE id=?", (job,))         # telerouter made it, Kopyo never heard
+    rig.work()
+    assert db.request(job)["session_id"] == "s_1" and len(rig.tele.created) == 1
+    db.x("UPDATE requests SET session_id='', state='starting' WHERE id=?", (job,))
+    rig.tele.closed.append("s_1")                                                          # it was never made
+    rig.work()
+    rig.jobs._next_try.clear()
+    rig.work()
+    assert db.request(job)["session_id"] == "s_2" and len(rig.tele.created) == 2
+    db.x("UPDATE requests SET session_id='', state='queued' WHERE id=?", (job,))           # made, but the answer got lost
+    rig.work()
+    assert "s_2" in rig.tele.closed and db.request(job)["session_id"] == "s_3"
+
+
+def test_automatic_takeover_waits_for_a_ready_agent(rig, admin):
+    rig.tele.machines = [FLEET[1] | {"state": "offline"}, FLEET[0]]
+    rig.acq.adm._looked = -1e9
+    r = rig.ask()
+    rig.turn()
+    assert "can't reach it" in admin.get("/api/admin/adm").json()["problem"]
+    assert admin.post(f"/api/admin/requests/{r['id']}/adm").status_code == 409 and rig.tele.created == []
+    assert rig.get(r["id"])["state"] == "searching"
+
+
+def test_changing_the_usual_machine(rig, admin):
+    rig.tele.machines = [FLEET[1], FLEET[0]]
+    rig.acq.adm._looked = -1e9
+    save = lambda **b: admin.put("/api/admin/adm", json=b).json()
+    admin.get("/api/admin/adm")
+    save(agent={"default_runner": "tr:h1"})
+    save(agent={"telerouter_model": "deepseek:pro"})
+    a = save(telerouter={"machine": "hermes"})["agent"]
+    assert (a["default_runner"], a["telerouter_model"]) == ("telerouter", "deepseek:pro")         # the same agent, renamed
+    assert save(telerouter={"machine": "claude"})["agent"]["telerouter_model"] == ""              # another agent
+
+
+def test_tokens_are_not_kept(rig, admin):
+    r = rig.ask()
+    rig.turn()
+    admin.post(f"/api/admin/requests/{r['id']}/adm")
+    db, job, token = rig.acq.adm.db, rig.get(r["id"])["jobs"][0], "adu_" + "x" * 43
+    db.event(job, "agent", f"curl -H 'Authorization: Bearer {token}'")
+    db.update(job, error=f"failed: {token}")
+    db.set_runtime(job, {"screen": [f"→ shell curl {token}"]})
+    assert token not in str(db.events(job)) + str(db.request(job)) and "adu_[hidden]" in db.request(job)["error"]
+
+
 def test_default_agent_of_telerouter(rig, admin):
     rig.tele.machines = FLEET
     rig.acq.adm._looked = -1e9

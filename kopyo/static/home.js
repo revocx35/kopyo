@@ -54,6 +54,7 @@ export async function home(v) {
   let way = null;
   const build = () => {
     const w = onWay();
+    [...rows.children].forEach(s => s.drop?.());
     way = w.length ? shelf(v, 'On the way', w.map(coming), { cls: '.big' }) : null;
     fill(rows, d.continue.length > 0 && shelf(v, 'Continue watching', d.continue.map(going), { cls: '.big' }), way,
       d.recent.length > 0 && shelf(v, 'Recently added', d.recent.map(t => tile(t)), { href: d.total > d.recent.length && '#/library/new' }),

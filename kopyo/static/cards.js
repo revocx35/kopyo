@@ -116,7 +116,8 @@ export function shelf(v, name, cards, { href, cls = '', note } = {}) {
   strip.addEventListener('scroll', sync, { passive: true });
   const watch = new ResizeObserver(sync);
   watch.observe(strip);
-  v.end(() => watch.disconnect());
+  const forget = v.end(() => watch.disconnect());
+  el.drop = () => { watch.disconnect(); forget(); };          // when another row takes its place
   el.put(cards);
   return el;
 }

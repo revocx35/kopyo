@@ -22,7 +22,7 @@ from ..net import RemoteError
 from .config import via_telerouter
 from .remote import TelerouterClient, main_machine, offered
 from .sshrun import SshError, SshRunner
-from .store import ACTIVE, FINISHED
+from .store import ACTIVE, FINISHED, hide
 
 if TYPE_CHECKING:
     from .state import State
@@ -85,6 +85,10 @@ def sweep(staging: Path, keep: set[str]) -> None:
     for p in staging.glob("u_*.part"):
         if p.stem not in keep:
             gone(p)
+
+
+def session_name(j: dict) -> str:
+    return "kopyo-" + j["id"][2:]
 
 
 class Jobs:
@@ -200,7 +204,7 @@ class Jobs:
         if m:
             await self._start_ssh(j, m, prompt, token, model)
             return
-        name = "kopyo-" + j["id"][2:]
+        name = session_name(j)
         server = {"name": "adm", "url": f"{cfg.agent.adm_url}/mcp", "token": token,
                   "description": "ADM: the media request you are fulfilling"}
         if self.st.tls_ca_pem and not self.st.own_cert:
@@ -219,6 +223,9 @@ class Jobs:
                     main = main_machine(cfg.telerouter, offered(await tr.machines()))
                     if main:
                         body["machine"] = main["id"]
+                old = await tr.named(name)        # from a start whose answer never came: its token is no longer valid
+                if old:
+                    await tr.close(str(old["id"]))
                 s = await tr.create(**body)
         except RemoteError as e:
             await self._requeue(j, str(e))  # telerouter down or refusing: back to the queue, retry in a minute
@@ -290,7 +297,15 @@ class Jobs:
         if self._timed_out(j):
             await self.finish(j["id"], "failed", error=f"timed out after {cfg.agent.job_timeout_hours:g} h")
             return
-        if not j["session_id"]:
+        if not j["session_id"]:                 # Kopyo stopped between asking for the session and hearing its id
+            try:
+                s = await tr.named(session_name(j))
+            except RemoteError:
+                return
+            if s:
+                db.update(j["id"], session_id=str(s["id"]), session_name=str(s["name"]))
+            else:
+                await self._requeue(j, "the agent did not start; trying again")
             return
         try:
             s = await tr.get(j["session_id"])
@@ -410,7 +425,7 @@ class Jobs:
         self._fails.pop(rid, None)
         self._next_try.pop(rid, None)
         db.event(rid, "state", state + (f": {error}" if error else (f": {summary}" if summary else "")))
-        log.info("job %s %s%s", rid, state, f" ({error})" if error else "")
+        log.info("job %s %s%s", rid, state, f" ({hide(error)})" if error else "")
         self.discard_uploads(rid)
         if self.on_finish:
             self.on_finish(rid)

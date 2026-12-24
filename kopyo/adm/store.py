@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -36,6 +37,18 @@ CREATE TABLE IF NOT EXISTS imports (
 
 ACTIVE = ("starting", "working")
 FINISHED = ("done", "failed", "cancelled")
+
+
+SECRET = re.compile(r"\b(ad[ju])_[A-Za-z0-9_-]{16,}")
+
+
+def hide(text: str) -> str:
+    """Job and upload tokens stand in the commands agents run and repeat: they must not end up in what is kept or shown."""
+    return SECRET.sub(r"\1_[hidden]", text)
+
+
+def _hidden(kw: dict) -> dict:
+    return {k: hide(v) if isinstance(v, str) else v for k, v in kw.items()}
 
 
 class Db:
@@ -85,13 +98,13 @@ class Db:
     def update(self, rid: str, **kw) -> None:
         if not kw:
             return
-        kw["updated"] = time.time()
+        kw = _hidden(kw) | {"updated": time.time()}
         cols = ", ".join(f"{k}=?" for k in kw)
         self.x(f"UPDATE requests SET {cols} WHERE id=?", (*kw.values(), rid))
 
     def move(self, rid: str, expect: tuple[str, ...], **kw) -> bool:
         """Change a job only while it is still in one of `expect`: someone may have cancelled it during an await."""
-        kw["updated"] = time.time()
+        kw = _hidden(kw) | {"updated": time.time()}
         with self.lock:
             return self.conn.execute(f"UPDATE requests SET {', '.join(f'{k}=?' for k in kw)} WHERE id=? AND state IN ({','.join('?' * len(expect))})",
                                      (*kw.values(), rid, *expect)).rowcount > 0
@@ -129,7 +142,7 @@ class Db:
 
     # -- events -----------------------------------------------------------------------------------
     def event(self, rid: str, kind: str, text: str) -> None:
-        self.x("INSERT INTO events (request_id, at, kind, text) VALUES (?,?,?,?)", (rid, time.time(), kind, text[:4000]))
+        self.x("INSERT INTO events (request_id, at, kind, text) VALUES (?,?,?,?)", (rid, time.time(), kind, hide(text)[:4000]))
 
     def events(self, rid: str, after: int = 0, limit: int = 500) -> list[dict]:
         return self.q("SELECT * FROM events WHERE request_id=? AND id>? ORDER BY id LIMIT ?", (rid, after, limit))

@@ -255,7 +255,7 @@ async def test_a_taken_tunnel_port_is_an_ssh_error(tmp_path, monkeypatch):
 CODEX = [{"type": "thread.started", "thread_id": "01a2-x"}, {"type": "turn.started"},
          {"type": "item.completed", "item": {"type": "agent_message", "text": "Looking."}},
          {"type": "item.started", "item": {"type": "mcp_tool_call", "server": "adm", "tool": "list_library", "arguments": {"path": ""}}},
-         {"type": "item.started", "item": {"type": "command_execution", "command": "curl x"}},
+         {"type": "item.started", "item": {"type": "command_execution", "command": "curl x -H adu_" + "s" * 43}},
          {"type": "item.completed", "item": {"type": "command_execution", "status": "failed", "exit_code": 1}},
          {"type": "error", "message": "Reconnecting"},
          {"type": "item.completed", "item": {"type": "agent_message", "text": "Imported."}}, {"type": "turn.completed", "usage": {}}]
@@ -289,7 +289,7 @@ async def test_codex_turns(tmp_path):
     rt, result = await r.poll(m, rt)
     assert result == {"text": "Imported.", "session": "01a2-x", "error": "", "exit": 0}
     screen = "\n".join(rt["screen"])
-    assert "turn 1 (Codex)" in screen and "→ adm.list_library" in screen and "→ shell curl x" in screen and "✗ Reconnecting" in screen
+    assert "turn 1 (Codex)" in screen and "→ adm.list_library" in screen and "→ shell curl x -H adu_[hidden]" in screen and "✗ Reconnecting" in screen
 
     rt = await r.start_turn(m, "r_0123456789", rt, "go on", "", "gpt-6-sol")
     assert "codex exec resume 01a2-x --json" in written["run-2.sh"] and "-m gpt-6-sol" in written["run-2.sh"]

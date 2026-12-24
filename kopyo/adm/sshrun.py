@@ -37,6 +37,7 @@ from pathlib import Path
 import asyncssh
 
 from .config import Machine
+from .store import hide
 
 log = logging.getLogger("kopyo.adm.ssh")
 
@@ -489,7 +490,7 @@ class SshRunner:
         result = None
         lines = list(rt.get("screen") or [])
         for line in complete.splitlines():
-            ev = _json(line)
+            ev = _json(hide(line))
             if ev is not None and m.kind == "codex":
                 ev = from_codex(ev, rt)
             if ev is None:

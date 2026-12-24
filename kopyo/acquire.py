@@ -313,7 +313,8 @@ class Acquire:
         d["blocked"] = ""
         if not force and (not h.enabled or d.get("adm_next", 0) > time.time()):
             return False
-        problem = self.adm.problem(runner)
+        await self.adm.look()
+        problem = self.adm.trouble(runner)
         try:
             library, folder = self._target(r, st.folder)
         except LibraryError as e:

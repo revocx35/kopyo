@@ -37,8 +37,8 @@ export function modelPicker(label, onchange) {
 }
 
 export async function giveToAdm(r, changed, btn) {
-  const a = await act(btn, () => get('/api/admin/adm'));
-  if (!a) return;
+  const here = location.hash, a = await act(btn, () => get('/api/admin/adm'));
+  if (!a || location.hash !== here) return;
   const ready = a.runners.filter(x => !x.problem);
   if (!ready.length) {
     const d = dialog('No agent is ready', h('p', a.runners.length ? 'ADM needs an agent to do the work, and none of yours can take a job now:' : 'ADM needs an agent to do the work: Claude Code, Codex or Hermes on one of your machines. None is set up yet.'),

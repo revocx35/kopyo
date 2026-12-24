@@ -288,9 +288,10 @@ class Library:
         if r["kind"] == "movie":
             for m in self.ctx.db.q("SELECT path FROM media WHERE title_id=? AND gone=0 LIMIT 3", (r["id"],)):
                 name, y = names.title_year(PurePosixPath(m["path"]).stem)
-                if name and name not in wanted and (not year or not y or abs(y - year) <= 1):
-                    wanted.append(name)
+                if name and (not year or not y or abs(y - year) <= 1):
                     year = year or y
+                    if name not in wanted:
+                        wanted.append(name)
         imdb = await self.by_name(r["kind"], wanted, year) if self.by_name and year else ""
         return await self.meta.title(imdb, r["kind"]) if IMDB.match(imdb) else None
 

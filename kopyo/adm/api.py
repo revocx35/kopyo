@@ -96,6 +96,7 @@ class Adm:
         self.db = self.st.db
         self.locks: dict[str, asyncio.Lock] = {}          # per upload, for both listeners
         self.offered: list[dict] = []                      # telerouter's machines, when last asked
+        self.silent = False                               # it did not answer then
         self._asked, self._looked = ("", ""), 0.0
         self.ending: set[asyncio.Task] = set()            # uploads whose last disk operation is still running
 
@@ -108,7 +109,7 @@ class Adm:
         self.db.close()
 
     def problem(self, runner: str = "") -> str:
-        """Why ADM (or this one of its agents) can't take a job right now; '' = ready."""
+        """What is missing in the settings for ADM (or this one of its agents) to take a job; '' = nothing."""
         c = self.ctx.cfg.adm
         runner = runner or c.agent.default_runner
         if via_telerouter(runner):
@@ -119,6 +120,18 @@ class Adm:
         if not m:
             return "no agent is set up yet"
         return f"{m.name} is turned off" if not m.enabled else "" if m.host_key else f"{m.name}: its host key is not confirmed"
+
+    def trouble(self, runner: str = "") -> str:
+        """problem(), and what telerouter said when look() last asked it."""
+        c = self.ctx.cfg.adm
+        runner = runner or c.agent.default_runner
+        why = self.problem(runner)
+        if why or not via_telerouter(runner) or not self._looked:
+            return why
+        if self.silent:
+            return "telerouter can't be reached now"
+        m = main_machine(c.telerouter, self.offered) if runner == "telerouter" else next((m for m in self.offered if f"tr:{m['id']}" == runner), None)
+        return m["problem"] if m else "telerouter does not offer that agent" if self.offered else "no machine in telerouter lets apps start agents"
 
     def new_job(self, kind: str, title: str, year: int | None, details: str, notes: str, library: str, folder: str,
                 runner: str = "", model: str = "") -> str:
@@ -139,7 +152,9 @@ class Adm:
         try:
             async with asyncio.timeout(6), TelerouterClient(c, transport=self.ctx.transport) as tr:
                 self.offered = offered(await tr.machines())
+            self.silent = False
         except (RemoteError, TimeoutError) as e:
+            self.silent = True
             log.info("telerouter's machines: %s", e)
 
     def runners(self) -> list[dict]:
@@ -156,7 +171,7 @@ class Adm:
                 out.append({"id": rid, "name": m["name"], "agent": m["agent"], "agent_default": m["default_model"], "default_model": own or m["default_model"],
                             "label": f"{m['agent']} ({m['name'] + ', ' if many[m['agent']] > 1 and m['name'] else ''}through telerouter)",
                             "models": m["models"] or (["opus", "sonnet", "haiku"] if m["kind"] == "claude" else []),
-                            "problem": self.problem("telerouter") or m["problem"]})
+                            "problem": self.trouble(rid)})
         for m in c.machines:
             out.append({"id": m.id, "name": m.name, "agent": m.agent, "agent_default": m.agent_default, "default_model": m.default_model or m.agent_default,
                         "label": f"{m.agent} on {m.name}", "models": list(dict.fromkeys([*m.models, *m.available_models])), "problem": self.problem(m.id)})
@@ -288,7 +303,7 @@ def register(app: FastAPI, ctx: Ctx, adm: Adm) -> None:
     def view(request: Request) -> dict:
         c = ctx.cfg.adm
         return {"telerouter": redact(c.telerouter), "agent": c.agent.model_dump(), "machines": [info(m) for m in c.machines],
-                "runners": adm.runners(), "public_key": ssh.keys.public, "problem": adm.problem(), "suggested_url": f"https://{request.headers.get('host', '')}"}
+                "runners": adm.runners(), "public_key": ssh.keys.public, "problem": adm.trouble(), "suggested_url": f"https://{request.headers.get('host', '')}"}
 
     def find(mid: str) -> Machine:
         m = next((m for m in ctx.cfg.adm.machines if m.id == mid), None)
@@ -325,15 +340,23 @@ def register(app: FastAPI, ctx: Ctx, adm: Adm) -> None:
                     raise HTTPException(404, "telerouter does not offer that agent.")
                 if "telerouter_model" not in body["agent"]:
                     new["agent"].telerouter_model = ""          # it belonged to the other agent
+        before = main_machine(c.telerouter, adm.offered)
         for k, v in new.items():
             setattr(c, k, v)
-        ctx.store.save()
         await adm.look()
+        main = main_machine(c.telerouter, adm.offered)
+        if main and c.agent.default_runner == f"tr:{main['id']}":
+            c.agent.default_runner = "telerouter"               # the same machine, under the name it has now
+        elif main and before and main["id"] != before["id"] and c.agent.default_runner == "telerouter" and "agent" not in new:
+            c.agent.telerouter_model = ""                       # another agent does not know the old one's models
+        ctx.store.save()
         adm.jobs.wake()
         return view(request)
 
     @app.post("/api/admin/adm/test")
     async def test_telerouter():
+        adm._looked = 0.0                      # what is wrong now, not half a minute ago
+        await adm.look()
         try:
             async with TelerouterClient(ctx.cfg.adm.telerouter, transport=ctx.transport) as tr:
                 ms = await tr.machines()

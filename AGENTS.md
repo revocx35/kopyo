@@ -18,7 +18,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 3        # 198 tests, about 25 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 3        # 202 tests, about 25 s, needs ffmpeg and ffprobe
 .venv/bin/ruff check kopyo tests
 KOPYO_DATA_DIR=./dev KOPYO_MEDIA_ROOTS=/path/to/media .venv/bin/python -m kopyo      # https://127.0.0.1:8460
 docker compose up -d --build
@@ -53,6 +53,7 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - `hls.min.js` is the *light* build: no alternative audio or subtitle tracks, the server handles those.
 - `kopyo/security.py` and `kopyo/adm/` have siblings in the owner's ADM and telerouter projects: a security fix here probably belongs there too.
 - Kopyo's own certificate is re-issued when its names or addresses change. Browsers that accepted it by hand ask again; installing `/ca.pem` avoids that.
+- Text from agents can repeat their tokens: `store.hide()` runs on everything `store.py` keeps and on every line `sshrun.poll` reads.
 - `runner` is `telerouter`, `tr:<machine id>` or an SSH machine's id: ask `via_telerouter()`, never compare with one word.
 - Several agents on one host are several machine entries, each with its own tunnel port (picked when none is given).
 - There is no mobile app. The page itself must work at phone width.

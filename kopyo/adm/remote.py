@@ -95,6 +95,12 @@ class TelerouterClient:
     async def create(self, **body) -> dict:
         return await self._call("POST", "/v1/sessions", json=body)
 
+    async def named(self, name: str) -> dict | None:
+        """This app's open session with that name."""
+        found = (await self._call("GET", "/v1/sessions")).get("sessions")
+        return next((s for s in found if isinstance(s, dict) and s.get("name") == name and s.get("state") not in ("closed", "failed")),
+                    None) if isinstance(found, list) else None
+
     async def get(self, sid: str) -> dict:
         return await self._call("GET", f"/v1/sessions/{sid}")
 
