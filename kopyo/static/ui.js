@@ -8,7 +8,10 @@ const SHAPES = {
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>', full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>', vol: '<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>', mute: '<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM16 9.5l5 5m0-5-5 5"/>',
   gear: '<path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/>', sound: '<path d="M5 9v6M9 6v12M13 9v6M17 4v16M21 10v4"/>',
-  b10: '<path d="M4.5 12a7.5 7.5 0 1 0 2.6-5.7L4.5 8.6M4.5 4v4.6h4.6"/>', f10: '<path d="M19.5 12a7.5 7.5 0 1 1-2.6-5.7l2.6 2.3M19.5 4v4.6h-4.6"/>', folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  b10: '<path d="M4.5 12a7.5 7.5 0 1 0 2.6-5.7L4.5 8.6M4.5 4v4.6h4.6"/>', f10: '<path d="M19.5 12a7.5 7.5 0 1 1-2.6-5.7l2.6 2.3M19.5 4v4.6h-4.6"/>', home: '<path d="M4 11.5 12 4.5l8 7M6 10v9.5h12V10"/>', film: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M8 5v14M16 5v14M3.5 12h17"/>',
+  tv: '<rect x="3.5" y="6.5" width="17" height="11.5" rx="2.5"/><path d="M8.5 21h7M9 3l3 3.5L15 3"/>', compass: '<circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>',
+  down1: '<path d="m6 9.5 6 6 6-6"/>', close: '<path d="m6 6 12 12M18 6 6 18"/>', left: '<path d="m14.5 5-7 7 7 7"/>', right: '<path d="m9.5 5 7 7-7 7"/>', eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 };
 export function ico(name) {
   const s = document.createElementNS(NS, 'svg');
@@ -46,7 +49,9 @@ let timer;
 export function toast(text) {
   const e = document.getElementById('toast');
   e.textContent = text;
-  e.classList.add('on');
+  // shown again as a popover each time: only then it lies above a dialog that was opened meanwhile
+  try { if (e.matches(':popover-open')) e.hidePopover(); e.showPopover(); } catch { /* an older browser: it still shows, below dialogs */ }
+  requestAnimationFrame(() => e.classList.add('on'));
   clearTimeout(timer);
   timer = setTimeout(() => e.classList.remove('on'), Math.max(3200, text.length * 60));
 }
@@ -82,13 +87,14 @@ export const button = (label, fn, cls = '', icon = '') => h('button.btn' + (cls 
 
 // -- dialogs --------------------------------------------------------------------------------------------------
 export function dialog(title, ...kids) {
-  const d = h('dialog', { 'aria-label': title }, h('h2', title), ...kids);
+  const d = h('dialog', { 'aria-label': title }, h('.dhead', h('h2', title), h('button.round', { type: 'button', 'aria-label': 'Close', title: 'Close', onclick: () => d.close() }, ico('close'))), ...kids);
   let down = null;
   d.addEventListener('pointerdown', e => { down = e.target; });
   d.addEventListener('click', e => { if (e.target === d && down === d) d.close(); });
   d.addEventListener('close', () => d.remove());
   document.body.append(d);
   d.showModal();
+  if (d.contains(document.activeElement) && document.activeElement.closest('.dhead')) (d.querySelector('input:not([type=checkbox]),select,.formend button') || d).focus({ focusVisible: false });
   return d;
 }
 export function ask(title, text, yes, cls = 'pri') {
@@ -125,7 +131,7 @@ const names = (() => { try { return new Intl.DisplayNames(['en'], { type: 'langu
 export const language = code => { try { return code ? cap(names?.of(code) || code) : 'Unknown language'; } catch { return code; } };
 
 // -- the room: a full-screen picture whose dark tone colours the page ----------------------------------------------
-const room = document.getElementById('room'), tones = new Map();
+const room = document.getElementById('room'), tones = new Map(), NEUTRAL = '#141a1c';
 export const art = (t, what) => t?.imdb ? `/api/img/${t.imdb}/${what}` : '';
 function tone(img) {
   try {
@@ -140,19 +146,22 @@ function tone(img) {
 }
 let want = 0;
 export async function enter(t, blur = false) {
-  room.className = blur ? 'blur' : '';
   const url = art(t, 'backdrop'), mine = ++want;
+  room.className = blur ? 'blur' : t && !url ? 'none' : '';
   if (room.dataset.url === url) return;
   const img = new Image();
   img.alt = '';
   if (url) { img.src = url; try { await img.decode(); } catch { img.removeAttribute('src'); } }
   if (mine !== want) return;
   room.dataset.url = url;
+  const old = [...room.children];
   if (img.getAttribute('src')) {
     if (!tones.has(url)) tones.set(url, tone(img));
     room.append(img);
-    setTimeout(() => { while (room.children.length > 1 && room.lastChild === img) room.firstChild.remove(); }, 750);
-  } else room.replaceChildren();
-  document.body.style.setProperty('--deep', tones.get(url) || '#141a1c');
+  } else old.forEach(x => x.classList.add('out'));
+  setTimeout(() => old.forEach(x => x.remove()), 900);
+  document.body.style.setProperty('--deep', tones.get(url) || NEUTRAL);
 }
 export function plainRoom() { want++; room.replaceChildren(); room.dataset.url = ''; room.className = 'plain'; document.body.style.removeProperty('--deep'); }
+// Further down the page the picture gives way to its colour, so that rows and text stay easy to read.
+export const dimRoom = by => room.style.setProperty('--dim', by);

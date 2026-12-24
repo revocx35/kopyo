@@ -30,14 +30,17 @@ def test_is_video():
     assert is_video("a.mkv") and not is_video("a-sample.mkv") and not is_video("a.mkv.part") and not is_video(".a.mkv") and not is_video("a.srt")
 
 
+def titles(c, kind):
+    return [t for t in c.get("/api/library").json()["titles"] if t["kind"] == kind]
+
+
 def test_scan_identify_home_and_progress(library, media, admin, member):
     media("movies/The Long Test (2014)/movie.mkv")
     media("movies/The Long Test (2014)/Extras/making of.mkv")
     for s, e in ((1, 1), (1, 2), (2, 1)):
         media(f"tv/Test Show/Season {s}/Test Show - S0{s}E0{e} - x.mkv")
     library.scan()
-    h = admin.get("/api/home").json()
-    assert [m["key"] for m in h["movies"]] == ["tt0000001"] and [m["key"] for m in h["shows"]] == ["tt0000002"]
+    assert [(t["key"], t["kind"]) for t in admin.get("/api/library").json()["titles"]] == [("tt0000001", "movie"), ("tt0000002", "show")]
     t = admin.get("/api/titles/tt0000002").json()
     have = [(e["season"], e["episode"]) for e in t["episodes"] if "media_id" in e]
     assert have == [(1, 1), (1, 2), (2, 1)] and len(t["episodes"]) == 6 and t["episodes"][0]["name"] == "Name 1x1"
@@ -64,17 +67,17 @@ def test_unmounted_share_keeps_the_library(library, media, admin, ctx):
     root = os.path.dirname(os.path.dirname(p))
     shutil.move(root, root + "-gone")
     library.scan()
-    assert len(admin.get("/api/home").json()["movies"]) == 1
+    assert len(titles(admin, "movie")) == 1
     os.mkdir(root)                                   # an empty mount point
     library.scan()
-    assert len(admin.get("/api/home").json()["movies"]) == 1
+    assert len(titles(admin, "movie")) == 1
     assert "empty" in admin.get("/api/admin/library").json()["last"]["problems"][0]
     os.rmdir(root)
     shutil.move(root + "-gone", root)
     media("movies/Other Film (2001)/o.mkv")
     os.unlink(p)
     library.scan()                                   # really deleted
-    assert [m["title"] for m in admin.get("/api/home").json()["movies"]] == ["Other Film"]
+    assert [m["title"] for m in titles(admin, "movie")] == ["Other Film"]
 
 
 def test_unmatched_titles_and_manual_match(library, media, admin):
@@ -93,7 +96,7 @@ def test_broken_and_half_copied_files(library, media, admin, tmp_path):
     media("movies/Broken (2000)/b.mkv", bad)
     os.utime(media("movies/Fresh (2000)/f.mkv"))
     library.scan()
-    assert admin.get("/api/home").json()["movies"] == []
+    assert titles(admin, "movie") == []
     assert any("b.mkv" in p for p in admin.get("/api/admin/library").json()["last"]["problems"])
 
 
@@ -149,7 +152,7 @@ def test_part_of_the_library_disappearing_keeps_watch_history(library, media, ad
     folder = os.path.dirname(p)
     shutil.move(folder, ctx.settings.media_roots[0] + "/away")
     library.scan()
-    assert not admin.get("/api/titles/tt0000001").json()["in_library"] and len(admin.get("/api/home").json()["movies"]) == 1
+    assert not admin.get("/api/titles/tt0000001").json()["in_library"] and len(titles(admin, "movie")) == 1
     ctx.db.x("UPDATE media SET gone=1 WHERE gone>0")          # long ago: the file is forgotten, the history is not
     library.scan()
     assert ctx.db.one("SELECT COUNT(*) AS n FROM media")["n"] == 1
@@ -163,13 +166,12 @@ def test_library_kind_change_and_loose_episodes(library, media, admin, ctx):
     media("tv/Test Show/Season 1/Test Show S01E01.mkv")
     library.scan()
     eps = [e for e in admin.get("/api/titles/tt0000002").json()["episodes"] if "media_id" in e]
-    assert [e["episode"] for e in eps] == [1, 2] and len(admin.get("/api/home").json()["shows"]) == 1
+    assert [e["episode"] for e in eps] == [1, 2] and len(titles(admin, "show")) == 1
     root = ctx.settings.media_roots[0]
     for kind in ("movies", "shows"):
         assert admin.put("/api/admin/libraries", json={"libraries": [{"kind": kind, "path": f"{root}/tv"}]}).status_code == 200
         library.scan()
-        h = admin.get("/api/home").json()
-        assert bool(h["shows"]) == (kind == "shows") and bool(h["movies"]) == (kind == "movies")
+        assert bool(titles(admin, "show")) == (kind == "shows") and bool(titles(admin, "movie")) == (kind == "movies")
 
 
 def test_combined_files_and_next_up(library, media, admin):
@@ -187,7 +189,7 @@ def test_malformed_catalogue(library, media, admin, world, app):
     media("tv/Odd Show/Odd Show S01E02.mkv")
     media("tv/Test Show/Test Show S01E01.mkv")
     library.scan()
-    assert {s["key"] for s in admin.get("/api/home").json()["shows"]} == {"tt0000002", "tt0000003"}
+    assert {s["key"] for s in titles(admin, "show")} == {"tt0000002", "tt0000003"}
     app.state.meta.prune(0, 0)
     assert app.state.ctx.db.one("SELECT COUNT(*) AS n FROM meta_cache")["n"] == 0
 

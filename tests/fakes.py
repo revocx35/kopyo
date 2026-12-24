@@ -36,7 +36,8 @@ class World:
             if "search=" in p:
                 q = p.split("search=")[1].removesuffix(".json").lower()
                 kind = p.split("/")[2]
-                return httpx.Response(200, json={"metas": [{"id": k, "imdb_id": k} | t for k, t in self.titles.items()
+                # like the real one: no genres, rating or text
+                return httpx.Response(200, json={"metas": [{"id": k, "imdb_id": k} | {x: t[x] for x in ("type", "name", "releaseInfo") if x in t} for k, t in self.titles.items()
                                                            if t["type"] == kind and q in t["name"].lower()]})
             if p.startswith("/catalog/"):
                 return httpx.Response(307, headers={"location": f"https://cinemeta-catalogs.strem.io{p}"})

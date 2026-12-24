@@ -16,7 +16,7 @@ from pathlib import PurePosixPath
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import names
+from . import names, shelves
 from .ctx import Ctx
 from .db import loads
 from .meta import IMDB, Meta
@@ -84,6 +84,7 @@ class Library:
         self.scanning = False
         self.fresh = False
         self._one_scan = asyncio.Lock()
+        self._described: dict[int, float] = {}           # titles whose details were asked for, and when
         self.last: dict = {"at": 0, "problems": [], "files": 0}
         self.known: Callable[[], Awaitable[dict[str, str]]] | None = None      # folder -> IMDb id, from Radarr/Sonarr
         self.by_name: Callable[[str, list[str], int], Awaitable[str]] | None = None     # kind, names, year -> IMDb id, from the same
@@ -160,6 +161,7 @@ class Library:
             # what someone watched is never forgotten because a file went away
             db.x("DELETE FROM titles WHERE id NOT IN (SELECT title_id FROM media) AND id NOT IN (SELECT title_id FROM progress)")
             await self._identify()
+            await self._describe()
             for step in self.on_scan:
                 await step()
         finally:
@@ -254,6 +256,32 @@ class Library:
                 continue
             self.set_match(r["id"], c)
 
+    async def _describe(self) -> None:
+        """Genres, rating and text for titles that lack them: a match by name comes from the catalogue's search, which
+        only gives name and year. Titles the catalogue says nothing about are asked for again a day later."""
+        db, slots = self.ctx.db, asyncio.Semaphore(4)
+        rows = [r for r in db.q("SELECT id, imdb, kind, info FROM titles WHERE imdb<>''")
+                if not loads(r["info"], {}).get("genres") and self._described.get(r["id"], 0) < time.time() - 86400]
+
+        async def one(r: dict) -> None:
+            async with slots:
+                try:
+                    c = await self.meta.title(r["imdb"], r["kind"])
+                except RemoteError as e:
+                    log.info("details of %s: %s", r["imdb"], e)
+                    return                            # try again at the next scan
+                except Exception:
+                    log.exception("details of %s", r["imdb"])
+                    c = None
+            self._described[r["id"]] = time.time()
+            if c:
+                db.x("UPDATE titles SET info=? WHERE id=? AND imdb=?", (self._info(c), r["id"], r["imdb"]))
+        await asyncio.gather(*(one(r) for r in rows))
+
+    @staticmethod
+    def _info(c: dict) -> str:
+        return json.dumps({k: c[k] for k in ("rating", "genres", "overview", "runtime")})
+
     async def _ask_services(self, r: dict) -> dict | None:
         """The catalogue has no such title. Radarr or Sonarr may, under the folder's name or the fuller one of the file."""
         wanted, year = [r["title"]], r["year"]
@@ -270,7 +298,7 @@ class Library:
         kw = {"checked": time.time()}
         if c:
             kw |= {"imdb": c["imdb"], "title": c["title"], "year": c["year"],
-                   "info": json.dumps({k: c[k] for k in ("rating", "genres", "overview", "runtime")})}
+                   "info": self._info(c)}
         old = self.ctx.db.one("SELECT imdb FROM titles WHERE id=?", (title_id,))
         self.ctx.db.update("titles", title_id, **kw)
         if c and old and old["imdb"] not in ("", c["imdb"]):
@@ -365,14 +393,22 @@ class Match(BaseModel):
 def register(app: FastAPI, ctx: Ctx, lib: Library) -> None:
     db, meta = ctx.db, lib.meta
 
+    def newest_first(uid: int) -> dict[str, dict]:
+        """Every title in the library once. `seen` is a film this person finished. For shows it would take a question for
+        each of them, so shows never have it."""
+        done = {r["title_id"] for r in db.q("SELECT p.title_id FROM progress p JOIN titles t ON t.id=p.title_id "
+                                            "WHERE p.user_id=? AND p.watched=1 AND t.kind='movie'", (uid,))}
+        cards: dict[str, dict] = {}
+        for t in db.q("SELECT t.*, (SELECT MAX(added) FROM media WHERE title_id=t.id AND gone=0) AS newest FROM titles t "
+                      "WHERE newest IS NOT NULL ORDER BY newest DESC, t.id DESC"):
+            c = lib.card(t) | {"newest": t["newest"], "seen": t["id"] in done}
+            cards.setdefault(c["key"], c)["seen"] |= c["seen"]
+        return cards
+
     @app.get("/api/home")
     async def home(request: Request):
         uid = request.state.user["id"]
-        cards: dict[str, dict] = {}
-        for t in db.q("SELECT t.*, (SELECT MAX(added) FROM media WHERE title_id=t.id AND gone=0) AS newest FROM titles t "
-                      "WHERE newest IS NOT NULL ORDER BY newest DESC"):
-            c = lib.card(t) | {"newest": t["newest"]}
-            cards.setdefault(c["key"], c)
+        cards = newest_first(uid)
         keep = {r["key"]: r["at"] for r in db.q(
             "SELECT CASE WHEN t.imdb<>'' THEN t.imdb ELSE 'l'||t.id END AS key, MAX(p.updated) AS at FROM progress p JOIN titles t "
             "ON t.id=p.title_id WHERE p.user_id=? GROUP BY key ORDER BY at DESC LIMIT 60", (uid,))}
@@ -381,9 +417,28 @@ def register(app: FastAPI, ctx: Ctx, lib: Library) -> None:
             up = lib.next_up(uid, key)
             if up and not up["finished"] and key in cards:
                 cont.append(cards[key] | {"next": up})
-        by_name = sorted(cards.values(), key=lambda c: meta_sort(c["title"]))
-        return {"continue": cont[:30], "recent": list(cards.values())[:30],
-                "shows": [c for c in by_name if c["kind"] == "show"], "movies": [c for c in by_name if c["kind"] == "movie"]}
+        every, day = list(cards.values()), int(time.time() // 86400)
+        top = shelves.featured(every, {c["key"] for c in cont}, day)
+        return {"continue": cont[:30], "recent": every[:shelves.recent_count(len(every))], "rows": shelves.rows(every, day), "total": len(every),
+                "featured": [c | {"next": lib.next_up(uid, c["key"])} for c in top]}
+
+    @app.get("/api/library")
+    async def everything(request: Request):
+        """All titles by name, for the Movies and Shows pages. Without the long texts: a big library is a big answer."""
+        cards = sorted(newest_first(request.state.user["id"]).values(), key=lambda c: meta_sort(c["title"]))
+        return {"titles": [{k: v for k, v in c.items() if k != "overview"} | {"shelves": shelves.shelves_of(c)} for c in cards],
+                "shelves": {k: name for k, (name, _words) in shelves.SHELVES.items()}}
+
+    @app.get("/api/titles/{key}/similar")
+    async def similar(key: str, request: Request):
+        if not KEY.match(key):
+            raise HTTPException(404, "No such title.")
+        cards, rows = newest_first(request.state.user["id"]), lib.titles_of(key)
+        own = cards.get(key) or (lib.card(rows[0]) if rows else None)
+        if not own and key.startswith("tt"):
+            with contextlib.suppress(RemoteError):
+                own = await meta.title(key)
+        return {"titles": shelves.similar(own, list(cards.values())) if own else []}
 
     @app.get("/api/titles/{key}")
     async def title(key: str, request: Request):

@@ -7,18 +7,18 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Layout
 - `kopyo/web.py`: app assembly, the guard (sessions, CSRF, admin role, headers), static files. `accounts.py`, `security.py`: sign-in.
 - `config.py` (settings from the UI, `data/config.json`), `settings.py` (`KOPYO_*` environment), `db.py` (schema), `ctx.py` (what every part shares).
-- `library.py`, `names.py`, `probe.py`, `meta.py`: scanning, identifying, progress, artwork. `files.py`: changing files in folders others write to.
+- `library.py`, `names.py`, `probe.py`, `meta.py`: scanning, identifying, progress, artwork. `shelves.py`: which rows Home shows (pure functions, no database). `files.py`: changing files in folders others write to.
 - `playback.py`, `transcode.py`: sessions and ffmpeg. `markers.py`: intros and credits. `subs.py`: showing subtitles. `subfetch.py`: getting them.
 - `acquire.py` (requests, the state machine), `arr.py` (Radarr, Sonarr, qBittorrent clients).
 - `kopyo/adm/`: the built-in ADM, taken from the stand-alone ADM project. `jobs.py` job loop, `mcp.py` the agents' tools, `api.py` agent endpoints and admin settings, `sshrun.py` agents over SSH, `remote.py` telerouter, `library.py` placing files.
-- `kopyo/static/`: the page. `ui.js` helpers, `app.js` router and sign-in, `browse.js`, `player.js`, `admin.js`. No build step.
+- `kopyo/static/`: the page. `ui.js` helpers, icons, dialogs and the backdrop, `app.js` router, top bar and sign-in, `cards.js` posters, logos and rows, `home.js`, `browse.js` (Discover and the walls), `title.js`, `requests.js` (asking for titles, download states), `player.js`, `admin.js`, `adm.js` (choosing agent and model). One `app.css`. No build step.
 - `tests/`: `fakes.py` (outside world), `services.py` (fake Radarr/Sonarr/qBittorrent/telerouter), one file per area.
 - `design/`: the four mockups the owner chose from. Kopyo is built from `2-spotlight.html`; the folder is history.
 
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 3        # 178 tests, about 22 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 3        # 196 tests, about 25 s, needs ffmpeg and ffprobe
 .venv/bin/ruff check kopyo tests
 KOPYO_DATA_DIR=./dev KOPYO_MEDIA_ROOTS=/path/to/media .venv/bin/python -m kopyo      # https://127.0.0.1:8460
 docker compose up -d --build
@@ -44,6 +44,9 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - Scrape the TMDB website (it answers 403). Metadata comes from Cinemeta, and from Radarr and Sonarr when it has none (`Meta.spare`).
 
 ## Gotchas
+- `/api/home` holds only the rows, `/api/library` every title (without descriptions). A new genre row is a line in `shelves.SHELVES`.
+- An `IntersectionObserver` reports changes only: after adding cards, observe again, or a wall stops loading for fast scrollers.
+- Home's rows use `content-visibility`: full page screenshots can show gaps that no visitor sees.
 - The player's clock is `offset + video.currentTime`: the server starts a new stream at each far seek.
 - Cinemeta answers `/meta/movie/<id of a show>` with an invented film: the kind must match.
 - Titles without a match have keys like `l12` and no artwork.

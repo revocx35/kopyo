@@ -1,11 +1,12 @@
 // Admin: everything the person who runs the server sets. Account: what everybody sets for themselves.
 import { act, addSwitch, ago, api, ask, button, cap, clock, del, dialog, field, fill, get, h, ico, me, plural, post, put, select, size, toast, values } from './ui.js';
-import { topbar } from './app.js';
-import { STATE, poster, requestButtons, route, seasonsText, status } from './browse.js';
+import { modelPicker, runnerName } from './adm.js';
+import { STATE, frame } from './cards.js';
+import { requestButtons, route, seasonsText, status } from './requests.js';
 
 const panel = (title, ...kids) => h('section.panel', h('h3', title), ...kids);
 const live = d => !['done', 'failed', 'cancelled'].includes(d.state);
-const hit = (name, below, right, fn, pic) => h('li', h((fn ? 'button.hit' : '.hit') + (pic ? '.pic' : ''), { type: fn && 'button', onclick: fn }, pic, h('span', h('b', name), below && h('small', below)), right));
+const hit = (name, below, right, fn, pic) => h('li', h((fn ? 'button.hit' : '.hit') + (pic ? '.pic' : ''), { type: fn && 'button', onclick: fn }, pic, h('span', h('b', name), below && h('small', below)), h('span.end', right, fn && ico('right'))));
 
 export async function admin(v) {
   const [cfg, lib] = await Promise.all([get('/api/admin/settings'), get('/api/admin/library')]);
@@ -16,13 +17,13 @@ export async function admin(v) {
   const left = h('div'), right = h('div');
   left.append(...[downloads(v), playing(v), library(v, cfg, lib), people(v)].filter(Boolean));
   right.append(...[connections(v, cfg, save), handoff(cfg, quietly, save), subtitles(v, cfg, save), playback(v, cfg, quietly, save), server(cfg, quietly)]);
-  return [topbar('admin'), h('main.adm', left, right)];
+  return h('main.adm', h('.phead', h('h1', 'Admin')), left, right);
 }
 
 // -- downloads ------------------------------------------------------------------------------------------------------
 function downloads(v) {
   const now = h('.jobs'), old = h('.jobs'), rest = h('details.old', h('summary', ''), old), el = panel('Downloads', now, rest);
-  const row = r => h('article.job', h('a.poster', { href: '#/title/' + r.key }, [...poster({ ...r, imdb: r.key }).children]), h('div', h('h4', h('a', { href: '#/title/' + r.key }, r.title), h('small', [seasonsText(r), r.user && `for ${r.user}`].filter(Boolean).join(', '))),
+  const row = r => h('article.job', h('a.pic', { href: '#/title/' + r.key, tabindex: -1, 'aria-hidden': 'true' }, frame({ kind: r.kind, title: r.title, key: r.key, imdb: r.key })), h('div', h('h4', h('a', { href: '#/title/' + r.key }, r.title), h('small', [seasonsText(r), r.user && `for ${r.user}`].filter(Boolean).join(', '))),
     live(r) ? [route(r), h('.bar', h('i', { width: `${r.progress * 100}%` }))] : h('p' + (r.state === 'failed' ? '.warn' : ''), `${STATE[r.state]}, ${ago(r.finished)}`), h('p', live(r) ? status(r) : r.note), h('.line', [...requestButtons(r, load).childNodes], button('Details', () => story(r), 'quiet'))));
   let was = '';
   const load = async () => {
@@ -97,7 +98,7 @@ function library(v, cfg, lib) {
       fill(hits, h('p', 'Searching…'));
       try {
         const found = (await get('/api/search?q=' + encodeURIComponent(text.value.trim()))).titles.filter(x => x.kind === t.kind).slice(0, 12);
-        fill(hits, found.map(x => h('button', { type: 'button', onclick: e => act(e.currentTarget, async () => { await post('/api/admin/library/match', { title_id: t.id, imdb: x.imdb }); d.close(); await load(); }, `Matched to ${x.title}`) }, poster({ ...x, request: null }), h('span', h('b', x.title), ' ', h('small', x.year)))), !found.length && h('p', 'Nothing found. Try another spelling.'));
+        fill(hits, found.map(x => h('button', { type: 'button', onclick: e => act(e.currentTarget, async () => { await post('/api/admin/library/match', { title_id: t.id, imdb: x.imdb }); d.close(); await load(); }, `Matched to ${x.title}`) }, frame({ ...x, request: null }), h('span', h('b', x.title), ' ', h('small', x.year)))), !found.length && h('p', 'Nothing found. Try another spelling.'));
       } catch (e) { fill(hits, h('p.err', e.message)); }
     };
     const d = dialog(`What is “${t.folder}”?`, h('form', { onsubmit: e => { e.preventDefault(); look(); } }, h('label.search', ico('search'), text)), hits, h('.formend', button('Cancel', () => d.close(), 'quiet')));
@@ -120,7 +121,7 @@ function people(v) {
   const edit = u => {
     if (u.id === me.user.id) { location.hash = '#/account'; return; }
     const change = body => api('PATCH', '/api/admin/users/' + u.id, body).then(x => { Object.assign(u, x); load(); });
-    const pw = h('form.stack', { onsubmit: e => { e.preventDefault(); act(pw.querySelector('button'), async () => { await change({ password: values(pw).password }); pw.reset(); }, 'New password set. They have to sign in again.'); } },
+    const pw = h('form.stack.sub', { onsubmit: e => { e.preventDefault(); act(pw.querySelector('button'), async () => { await change({ password: values(pw).password }); pw.reset(); }, 'New password set. They have to sign in again.'); } },
       field('New password', 'password', { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 }, 'This also turns off their two-step sign-in, for example after they lost their phone.'), h('.formend', h('button.btn', 'Set password')));
     const d = dialog(u.username, addSwitch('Admin', u.role === 'admin', on => change({ role: on ? 'admin' : 'member' }), 'Can change everything on this page'), addSwitch('May sign in', !u.disabled, on => change({ disabled: !on })), pw,
       h('.formend', button('Close', () => d.close()), button('Delete account', async b => { if (await ask(`Delete ${u.username}?`, 'Their account and what they have watched are gone. Movies and shows stay.', 'Delete account', 'bad')) act(b, async () => { await del('/api/admin/users/' + u.id); await load(); d.close(); }); }, 'bad.push')));
@@ -185,7 +186,7 @@ function subtitles(v, cfg, save) {
   const show = () => {
     const langs = cfg.subtitles.languages, rest = Object.entries(cfg.languages).filter(([k]) => !langs.includes(k));
     pick = rest[0]?.[0];
-    fill(chips, langs.map(l => h('button.chip', { type: 'button', 'aria-label': `Remove ${cfg.languages[l]}`, onclick: () => set(langs.filter(x => x !== l)) }, cfg.languages[l], h('span', '×'))),
+    fill(chips, langs.map(l => h('button.chip', { type: 'button', 'aria-label': `Remove ${cfg.languages[l]}`, title: 'Remove', onclick: () => set(langs.filter(x => x !== l)) }, cfg.languages[l], ico('close'))),
       h('.line', select(rest, pick, x => { pick = x; }, 'Language'), button('Add', () => set([...langs, pick]), '', 'plus')));
   };
   const load = async () => {
@@ -218,6 +219,7 @@ function server(cfg, quietly) {
 }
 
 // -- ADM: who does the work ----------------------------------------------------------------------------------------------------------
+const KINDS = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes' };
 export async function agents(v) {
   let a = await get('/api/admin/adm');
   v.enter(null);
@@ -236,26 +238,36 @@ export async function agents(v) {
     }); } }, field('Address', 'url', { value: tr.url, placeholder: 'https://telerouter.lan:8443' }), field('Token', 'token', { type: 'password', autocomplete: 'new-password', placeholder: tr.token_set ? 'Saved. Type to replace it' : 'trm_…' }),
     field('Machine', 'machine', { value: tr.machine, placeholder: 'The only one that allows it' }), field('Its certificate', 'ca_pem', { rows: 3, value: tr.ca_pem, placeholder: '-----BEGIN CERTIFICATE-----' }, 'Only when it uses its own (telerouter offers it as /ca.pem)'),
     field("Kopyo's address for the agent", 'adm_url', { value: g.adm_url || a.suggested_url }), h('.formend', h('button.btn.pri', 'Save and test')));
-    fill(main, h('div', h('.line', h('a.btn', { href: '#/admin' }, ico('back'), 'Admin')),
-      panel('ADM', h('p', 'When Radarr, Sonarr and qBittorrent get nowhere, ADM sends an AI agent to find the title elsewhere, check it, and put it into your library.'), state, form),
-      panel('Machines', h('p', 'Kopyo signs in to them over SSH and starts Claude Code or Hermes for each job.'), rows,
+    fill(main, h('.phead', h('a.round', { href: '#/admin', 'aria-label': 'Back to Admin', title: 'Back to Admin' }, ico('back')), h('h1', 'ADM')), h('div',
+      panel('How it works', h('p', 'When Radarr, Sonarr and qBittorrent get nowhere, ADM sends an AI agent to find the title elsewhere, check it, and put it into your library.'), state, form),
+      panel('Machines', h('p', 'Kopyo signs in to them over SSH and starts Claude Code, Codex or Hermes for each job. Several agents on one machine are several entries.'), rows,
         h('.line', button('Add machine', () => machine(), '', 'plus'))),
       panel('telerouter', h('p', 'Another way: agent sessions that telerouter opens on its machines.'), tform)));
   };
   const paint = () => {
     const g = a.agent;
+    const run = a.runners.find(r => r.id === g.default_runner), own = a.machines.find(m => m.id === g.default_runner);
+    const model = modelPicker('Default model', x => act(null, async () => {
+      if (own) { a = await put('/api/admin/adm/machines/' + own.id, { default_model: x }); toast('Saved'); } else await saveAgent({ telerouter_model: x });
+      paint();
+    }));
+    // the default of the default: what the machine's agent uses when nothing is chosen
+    if (run) model.set(run.models, own ? own.agent_default : '', own ? own.default_model : g.telerouter_model);
     fill(state, h('p' + (a.problem ? '.warn' : '.ok'), a.problem ? `Not ready: ${a.problem}.` : 'Ready'),
-        h('label.sw', h('span', 'Jobs run on'), select([['telerouter', 'telerouter'], ...a.machines.map(m => [m.id, m.name])], g.default_runner, x => act(null, async () => { await saveAgent({ default_runner: x }); paint(); }), 'Jobs run on')),
+        h('label.sw.long', h('span', 'Default agent'), select([...a.runners.map(r => [r.id, runnerName(r)]), ...(a.runners.some(r => r.id === g.default_runner) ? [] : [[g.default_runner, 'None yet']])], g.default_runner, x => act(null, async () => { await saveAgent({ default_runner: x }); paint(); }), 'Default agent')),
+        run && h('.sw.col', h('span', 'Default model', h('small', 'ADM uses this agent and model when it takes over by itself')), model),
         h('label.sw', h('span', 'Jobs at the same time'), select([1, 2, 3, 4, 6, 10].map(n => [n, String(n)]), g.max_concurrent, x => act(null, () => saveAgent({ max_concurrent: Number(x) })), 'Jobs at the same time')),
         h('label.sw', h('span', 'Give up after'), select([1, 3, 6, 12, 24, 48].map(n => [n, plural(n, 'hour')]), g.job_timeout_hours, x => act(null, () => saveAgent({ job_timeout_hours: Number(x) })), 'Give up after')));
-    fill(rows, a.machines.map(m => hit(m.name, `${m.kind === 'claude' ? 'Claude Code' : 'Hermes'} on ${m.username}@${m.host}`, h('small' + (!m.enabled ? '.off' : m.status.error ? '.no' : '.ok'), m.enabled ? m.status.error ? 'Problem' : 'On' : 'Off'), () => machine(m))));
+    fill(rows, a.machines.map(m => hit(m.name, `${m.agent || KINDS[m.kind]} on ${m.username}@${m.host}`, h('small' + (!m.enabled ? '.off' : m.status.error ? '.no' : '.ok'), m.enabled ? m.status.error ? 'Problem' : 'On' : 'Off'), () => machine(m))));
   };
   const machine = m => {
     const say = h('p', { role: 'status' }), print = h('div');
     let key = m?.host_key || '';
-    const read = () => { const x = values(form); return { name: x.name, host: x.host, port: Number(x.port) || 22, username: x.username, kind: x.kind, default_model: x.default_model, folder: x.folder, tunnel_port: Number(x.tunnel_port) || 47910, host_key: key, ...(x.permission_mode ? { permission_mode: x.permission_mode } : {}) }; };
-    const kind = select([['claude', 'Claude Code'], ['hermes', 'Hermes']], m?.kind || 'claude', null, 'Agent'), mode = select([['auto', 'Decides by itself'], ['acceptEdits', 'Accepts edits'], ['bypassPermissions', 'Allows everything'], ['default', 'Asks (jobs will stall)'], ['dontAsk', 'Refuses what needs asking']], m?.permission_mode || 'auto', null, 'Permissions');
-    kind.name = 'kind'; mode.name = 'permission_mode';
+    const read = () => { const x = values(form); return { name: x.name, host: x.host, port: Number(x.port) || 22, username: x.username, kind: x.kind, default_model: x.default_model, folder: x.folder, host_key: key, permission_mode: x.permission_mode, codex_sandbox: x.codex_sandbox,
+      ...(Number(x.tunnel_port) ? { tunnel_port: Number(x.tunnel_port) } : {}) }; };
+    const kind = select(Object.entries(KINDS), m?.kind || 'claude', () => rights(), 'Agent'), mode = select([['auto', 'Decides by itself'], ['acceptEdits', 'Accepts edits'], ['bypassPermissions', 'Allows everything'], ['default', 'Asks (jobs will stall)'], ['dontAsk', 'Refuses what needs asking']], m?.permission_mode || 'auto', null, 'Permissions'), box = select([['workspace-write', "Only the job's folder"], ['danger-full-access', 'Everything']], m?.codex_sandbox || 'workspace-write', null, 'What it may change');
+    kind.name = 'kind'; mode.name = 'permission_mode'; box.name = 'codex_sandbox';
+    const forClaude = h('.stack', h('label', 'Permissions'), mode), forCodex = h('.stack', h('label', 'What it may change'), box), rights = () => { forClaude.hidden = kind.value !== 'claude'; forCodex.hidden = kind.value !== 'codex'; };
     const fetchKey = async () => { const x = read(), r = await post('/api/admin/adm/hostkey', { host: x.host, port: x.port }); key = r.host_key; fill(print, h('p', 'Its fingerprint. Compare it with what the machine shows for ', h('span.code', 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub'), ':'), h('p.code', r.fingerprint)); };
     const form = h('form.stack', { onsubmit: e => { e.preventDefault(); act(form.querySelector('.pri'), async () => {
       if (!key) { await fetchKey(); go.textContent = 'It matches, save'; return; }
@@ -265,15 +277,16 @@ export async function agents(v) {
       const r = await post(`/api/admin/adm/machines/${m.id}/test`);
       say.className = r.ok ? 'ok' : 'err'; say.textContent = r.message;
     }); } }, field('Name', 'name', { value: m?.name || '', required: true, maxlength: 64 }), field('Address', 'host', { value: m?.host || '', required: true, oninput: () => { key = ''; fill(print); go.textContent = 'Read its key'; } }), field('Port', 'port', { value: m?.port || 22, inputmode: 'numeric', oninput: () => { key = ''; fill(print); go.textContent = 'Read its key'; } }), field('User', 'username', { value: m?.username || '', required: true, autocapitalize: 'none' }),
-    h('label', 'Agent'), kind, h('label', 'Permissions (Claude Code)'), mode, field('Model', 'default_model', { value: m?.default_model || '', placeholder: m?.agent_default || "The agent's own default", list: 'models' }), h('datalist', { id: 'models' }, (m?.available_models || []).slice(0, 300).map(x => h('option', { value: x }))),
-    field('Folder for jobs', 'folder', { value: m?.folder || '~/kopyo-jobs' }), field('Tunnel port on that machine', 'tunnel_port', { value: m?.tunnel_port || 47910, inputmode: 'numeric' }),
+    h('label', 'Agent'), kind, forClaude, forCodex, field('Model', 'default_model', { value: m?.default_model || '', placeholder: m?.agent_default || "The agent's own default", list: 'models' }), h('datalist', { id: 'models' }, (m?.available_models || []).slice(0, 300).map(x => h('option', { value: x }))),
+    field('Folder for jobs', 'folder', { value: m?.folder || '~/kopyo-jobs' }), field('Tunnel port on that machine', 'tunnel_port', { value: m?.tunnel_port || '', inputmode: 'numeric', placeholder: 'Picked for you' }),
     h('p', 'Add this line to ', h('span.code', '~/.ssh/authorized_keys'), ' of that user first:'), h('p.code', a.public_key), print, say);
+    rights();
     const go = h('button.btn.pri', key ? 'Save and test' : 'Read its key');
     form.append(h('.formend', go, button('Close', () => d.close(), 'quiet'), m && button('Remove', async b => { if (await ask(`Remove ${m.name}?`, 'Kopyo stops using it. Nothing is changed on the machine.', 'Remove machine')) act(b, async () => { a = await del('/api/admin/adm/machines/' + m.id); paint(); d.close(); }); }, 'bad.push')));
     const d = dialog(m ? m.name : 'Add a machine', m && addSwitch('Use this machine', m.enabled, async on => { a = await put('/api/admin/adm/machines/' + m.id, { enabled: on }); paint(); }), form);
   };
   forms(); paint();
-  return [topbar('admin'), main];
+  return main;
 }
 
 // -- my account --------------------------------------------------------------------------------------------------------------------------
@@ -289,5 +302,5 @@ export async function account(v, session) {
       fill(two, h('p', 'Scan this with your authenticator app, or type the key.'), h('img.qr', { src: r.qr, alt: 'QR code' }), h('p.code', r.secret), code);
     }));
   step();
-  return [topbar(''), h('main.adm.one', h('div', panel(u.username, h('p', u.role === 'admin' ? 'Admin' : 'Member'), h('.line', button('Sign out', b => act(b, async () => { await post('/api/logout'); me.user = null; await session(); }), 'pri'))), panel('Password', pw), panel('Two-step sign-in', two)))];
+  return h('main.adm.one', h('.phead', h('h1', 'Your account')), h('div', panel(u.username, h('p', u.role === 'admin' ? 'Admin' : 'Member'), h('.line', button('Sign out', b => act(b, async () => { await post('/api/logout'); me.user = null; await session(); }), 'pri'))), panel('Password', pw), panel('Two-step sign-in', two)));
 }

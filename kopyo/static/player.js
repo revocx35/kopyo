@@ -29,10 +29,10 @@ export async function play(view, id, back) {
 
   const now = () => target ?? Math.min(dur || Infinity, offset + video.currentTime);
   // -- screen
-  const wait = h('.wait'), oops = h('.oops', { hidden: true, role: 'alert' }), cueText = h('span'), cueBox = h('.cues', { hidden: true }, cueText), skipBox = h('div'), bigPlay = h('button.round.tap', { type: 'button', hidden: true, 'aria-label': 'Play', onclick: () => pp() }, ico('play'));
+  const wait = h('.wait'), oops = h('.oops', { hidden: true, role: 'alert' }), cueText = h('span'), cueBox = h('.cues', { hidden: true }, cueText), skipBox = h('div'), flash = h('.flash', { 'aria-hidden': 'true' }), bigPlay = h('button.round.tap', { type: 'button', hidden: true, 'aria-label': 'Play', onclick: () => pp() }, ico('play'));
   const bufEl = h('i.buf'), fillEl = h('i.fill'), knob = h('i.knob'), tip = h('output', { hidden: true }), segs = Object.values(m.markers).map(([a, b]) => h('i.seg-m', { data: { a, b } }));
   const track = h('.track', { role: 'slider', tabindex: 0, 'aria-label': 'Position', 'aria-valuemin': 0 }, bufEl, segs, fillEl, knob, tip);
-  const tNow = h('span', clock(start)), tEnd = h('span', clock(dur)), tech = h('span.tech'), quietly = { type: 'button' };
+  const tNow = h('span', clock(start)), tEnd = h('span', clock(dur)), quietly = { type: 'button' };
   const round = (icon, label, fn) => h('button.round', { ...quietly, 'aria-label': label, title: label, onclick: fn }, ico(icon));
   const toggle = round('pause', 'Pause', () => pp()), mute = round(video.muted ? 'mute' : 'vol', 'Sound', () => { video.muted = !video.muted; });
   mute.classList.add('mute');
@@ -40,9 +40,9 @@ export async function play(view, id, back) {
   const canFull = document.fullscreenEnabled || document.webkitFullscreenEnabled, full = round('full', 'Full screen', () => fullscreen());
   const bCc = round('cc', 'Subtitles', () => pop(bCc, subMenu)), bSound = round('sound', 'Sound track', () => pop(bSound, soundMenu)), bGear = round('gear', 'Quality', () => pop(bGear, qualityMenu));
   const goNext = () => { if (m.next) leave('#/play/' + m.next.media_id, true); }, foot = h('footer', h('.time', tNow, track, tEnd), h('.ctl', toggle, round('b10', 'Back 10 seconds', () => jump(-10)), round('f10', 'Forward 10 seconds', () => jump(10)),
-    mute, volume, m.next && round('next', 'Next episode', goNext), h('span.gap'), tech, bCc, bSound, bGear, canFull && full));
+    mute, volume, m.next && round('next', 'Next episode', goNext), h('span.gap'), bCc, bSound, bGear, canFull && full));
   const root = h('main.player', video, h('.shade'), cueBox, wait, h('header', round('back', 'Back', () => leave(back)), h('div', h('b', m.title),
-    h('small', m.kind === 'show' ? dots(`S${m.season} E${m.episode}`, ep?.name) : t.year))), skipBox, bigPlay, foot, oops);
+    h('small', m.kind === 'show' ? dots(`S${m.season} E${m.episode}`, ep?.name) : t.year))), skipBox, flash, bigPlay, foot, oops);
 
   let idleTimer;
   const awake = () => { root.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (!video.paused && !menu && dragging == null && !root.querySelector(':focus-visible:not(video)')) root.classList.add('idle'); }, 2800); };
@@ -63,7 +63,7 @@ export async function play(view, id, back) {
   }
   async function use(a, position, mine) {
     s = a; dur = a.duration || dur; offset = a.offset; audio = a.audio; bSound.hidden = a.audios.length < 2;
-    tech.textContent = a.mode === 'transcode' ? `${a.height}p, converted on ${a.on === 'CPU' ? 'the processor' : 'the GPU'}` : a.height ? `${a.height}p original` : '';
+    root.dataset.stream = a.mode === 'transcode' ? `${a.height}p, converted on ${a.on === 'CPU' ? 'the processor' : 'the GPU'}` : a.height ? `${a.height}p original` : '';
     tEnd.textContent = clock(dur); track.setAttribute('aria-valuemax', Math.round(dur));
     segs.forEach(x => { x.style.left = `${x.dataset.a / dur * 100}%`; x.style.width = `${(x.dataset.b - x.dataset.a) / dur * 100}%`; });
     hls?.destroy(); hls = null;
@@ -89,6 +89,7 @@ export async function play(view, id, back) {
   function again() { if (Date.now() - lastBreak > 60000) tries = 0; lastBreak = Date.now(); if (tries++ < 3) begin(now()); else fail('The stream stopped. The file may be damaged, or the server is busy.'); }
   video.addEventListener('error', () => { if (s && !hls && view.alive) again(); });
 
+  let outrun = 0;
   async function seek(to, change) {
     to = Math.max(0, Math.min(to, Math.max(0, dur - 1)));
     over = false; draw(to);
@@ -103,11 +104,18 @@ export async function play(view, id, back) {
     try {
       const a = await post(`/api/play/${sid}/seek`, { position: to, max_height: quality, ...(audio == null ? {} : { audio }) });
       if (same(mine)) await use(a, to, mine);
-    } catch (e) { if (same(mine) && e.code !== 409) { if (e.code === 404 || e.code === 500) { s = null; begin(to); } else fail(e.message); } }
-    if (pending === mine) pending = 0;
+    } catch (e) {
+      if (!same(mine)) return;
+      // 409: an older seek reached the server after this one and won there. Nobody waits for that one any more, so ask again.
+      if (e.code === 409 && outrun++ < 3) { setTimeout(() => { if (same(mine)) seek(to, true); }, 200); return; }
+      if (e.code === 404 || e.code === 409 || e.code === 500) { s = null; begin(to); } else fail(e.message);
+    }
+    if (pending === mine) { pending = 0; outrun = 0; }
   }
   let jumpTimer, jumpTo = null;
-  function jump(by) { jumpTo = Math.max(0, Math.min(dur - 1, (jumpTo ?? now()) + by)); draw(jumpTo); clearTimeout(jumpTimer); jumpTimer = setTimeout(() => { const to = jumpTo; jumpTo = null; seek(to); }, 280); awake(); }
+  // A short sign that a key or a double tap was understood, on the side it concerns.
+  const blink = (side, ...what) => { fill(flash, h('span.' + side, what)); };
+  function jump(by) { blink(by < 0 ? 'l' : 'r', ico(by < 0 ? 'b10' : 'f10'), '10 s'); jumpTo = Math.max(0, Math.min(dur - 1, (jumpTo ?? now()) + by)); draw(jumpTo); clearTimeout(jumpTimer); jumpTimer = setTimeout(() => { const to = jumpTo; jumpTo = null; seek(to); }, 280); awake(); }
   const pp = () => {
     run = !run;
     if (run && over) seek(0); else if (run) video.play().catch(() => {}); else video.pause();
@@ -186,7 +194,8 @@ export async function play(view, id, back) {
   const bye = () => { if (!s) return; save(now(), { keepalive: true }); api('DELETE', '/api/play/' + s.id, undefined, { keepalive: true }).catch(() => {}); s = null; };
   const hide = e => { if (!e.persisted) bye(); else save(now(), { keepalive: true }); };
   addEventListener('pagehide', hide);
-  function leave(to, replace) { leaving = true; if (replace) location.replace(to); else if (to === location.hash) history.back(); else location.hash = to.startsWith('#/play') ? '#/home' : to; }
+  // Next episodes replace this one, so one step back is always the page it was started from, if there was one.
+  function leave(to, replace) { leaving = true; if (replace) location.replace(to); else if (to) history.back(); else location.replace('#/home'); }
   view.end(() => {
     bye(); clearInterval(beat); cancelAnimationFrame(frame); clearTimeout(idleTimer); clearTimeout(jumpTimer);
     hls?.destroy(); video.pause(); video.removeAttribute('src'); video.load();
@@ -252,7 +261,7 @@ export async function play(view, id, back) {
   function qualityMenu(el) {
     const set = q => { close(); quality = q; store.set('quality', q); seek(now(), true); }, src = s?.source_height || 1080;
     fill(el, h('h4', 'Quality'), opt('Best', !quality, () => set(0), src ? `Up to ${src}p` : ''), [2160, 1440, 1080, 720, 480, 360].filter(q => q < src).map(q => opt(`${q}p`, quality === q, () => set(q), { 1080: '8 Mbit/s', 720: '4 Mbit/s', 480: '1.8 Mbit/s', 360: '0.9 Mbit/s' }[q])),
-      s?.reason && h('p', h('small', `Converted because: ${s.reason}`)));
+      root.dataset.stream && h('p.now', h('small', `Now: ${root.dataset.stream}${s?.reason ? `. Converted because: ${s.reason}` : ''}`)));
   }
 
   // -- full screen, keys, taps, the phone's own controls

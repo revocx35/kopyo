@@ -1,33 +1,53 @@
 // Start, sign-in, and which screen is shown. Screens return {el, stop?}; `view` gives them timers that end with them.
-import { api, button, enter, field, fill, get, h, me, plainRoom, post, toast, values } from './ui.js';
-import { browse, discover, home, title } from './browse.js';
+import { api, button, dimRoom, enter, field, fill, get, h, ico, me, plainRoom, post, toast, values } from './ui.js';
+import { ghosts, forgetPlaces } from './cards.js';
+import { home } from './home.js';
+import { browse, discover } from './browse.js';
+import { title } from './title.js';
 import { play } from './player.js';
 import { account, admin, agents } from './admin.js';
 
 const app = document.getElementById('app');
-let shown = null, last = '#/home', drawing = 0;
+let shown = null, last = '', drawing = 0;
 
-const TABS = [['home', 'Home'], ['discover', 'Discover'], ['admin', 'Admin']];
-export function topbar(at) {
-  const u = me.user;
-  return h('header.top', h('a.brand', { href: '#/home', 'aria-label': 'Kopyo home' }, 'kopyo'),
-    h('nav.tabs', { 'aria-label': 'Main' }, TABS.filter(([k]) => k !== 'admin' || u.role === 'admin').map(([k, t]) => h('a', { href: '#/' + k, 'aria-current': k === at && 'page' }, t))),
-    h('a.me', { href: '#/account', title: 'Your account' }, h('i.av', u.username[0]), h('span', u.username)));
+const TABS = [['home', 'Home', 'home'], ['movies', 'Movies', 'film'], ['shows', 'Shows', 'tv'], ['discover', 'Discover', 'compass'], ['admin', 'Admin', 'gear']];
+// The name and the account on top; the tabs are beside them on wide screens and at the bottom of phones.
+function topbar(at) {
+  const u = me.user, find = () => { if (location.hash === '#/discover/search') document.querySelector('.search input')?.focus(); };
+  return [h('header.top', h('a.brand', { href: '#/home', 'aria-label': 'Kopyo home' }, 'kopyo'), h('.side', h('a.round', { href: '#/discover/search', 'aria-label': 'Search', title: 'Search', onclick: find }, ico('search')),
+    h('a.me', { href: '#/account', title: 'Your account', 'aria-label': `Your account, ${u.username}`, 'aria-current': at === 'account' && 'page' }, h('i.av', u.username[0]), h('span', u.username)))),
+  h('nav.tabs', { 'aria-label': 'Main' }, TABS.filter(([k]) => k !== 'admin' || u.role === 'admin').map(([k, t, i]) => h('a', { href: '#/' + k, 'aria-current': k === at && 'page', onclick: () => { if (location.hash === '#/' + k) scrollTo({ top: 0, behavior: 'smooth' }); } }, ico(i), h('span', t))))];
 }
 
 const SCREENS = {
-  home: v => home(v), discover: v => discover(v), movies: v => browse(v, 'movies'), shows: v => browse(v, 'shows'), title: (v, k) => title(v, k),
+  home: v => home(v), discover: (v, x) => discover(v, x), movies: (v, x) => browse(v, 'movies', x), shows: (v, x) => browse(v, 'shows', x), library: (v, x) => browse(v, 'library', x), title: (v, k) => title(v, k),
   play: (v, id) => play(v, Number(id), last), admin: v => admin(v), agents: v => agents(v), account: v => account(v, session),
 };
+// What stands there while a screen loads, in its shape.
+const waiting = name => name === 'play' ? h('main.player', h('.wait')) : ['home', 'title'].includes(name) ? h('main.ghosts', h('section.hero', h('.info', h('i.g.g-logo'), h('i.g.g-line'), h('i.g.g-line.short'), h('i.g.g-btn'))), name === 'home' && h('.shelves', h('section.shelf', h('.shead', h('i.g.g-head')), h('.srow', h('.strip.big', ghosts(6, '.wide'))))))
+  : ['movies', 'shows', 'library', 'discover'].includes(name) ? h('main.page', h('.phead', h('i.g.g-head')), h('i.g.g-tools'), h('.wall', ghosts(24))) : h('main.adm', h('i.g.g-panel'), h('i.g.g-panel'));
+
+// Each entry of the browser's history has a number, so that going back leads to the same place on the page.
+history.scrollRestoration = 'manual';
+const heights = new Map();
+let entry = 0, serial = Date.now();
+addEventListener('scroll', () => {
+  document.body.classList.toggle('scrolled', scrollY > 12);
+  dimRoom(['home', 'title'].includes(document.body.dataset.view) ? Math.min(0.9, scrollY / (innerHeight * 0.75)).toFixed(3) : 0);
+}, { passive: true });
 
 async function draw() {
   if (!me.user) return;
   const mine = ++drawing, [, name = 'home', arg = ''] = (location.hash || '#/home').split('/');
-  const go = SCREENS[name] && !(['admin', 'agents'].includes(name) && me.user.role !== 'admin') ? name : 'home';
+  const go = Object.hasOwn(SCREENS, name) && !(['admin', 'agents'].includes(name) && me.user.role !== 'admin') ? name : 'home';
+  if (entry && shown?.ready) heights.set(entry, scrollY);
+  const back = heights.has(history.state?.n);
+  entry = history.state?.n || ++serial;
+  history.replaceState({ n: entry }, '');
   shown?.stop();
   const timers = [];
   // A screen may still be loading when the next one is opened: what it does after that must have no effect.
-  const ends = [], view = { alive: true,
+  const ends = [], view = { alive: true, back,
     every(ms, fn) { if (view.alive) timers.push(setInterval(() => { if (!document.hidden) fn(); }, ms)); },
     end(fn) { if (view.alive) ends.push(fn); else fn(); },
     enter(t, blur) { if (view.alive) enter(t, blur); }, name(s) { if (view.alive) document.title = `${s} · Kopyo`; } };
@@ -35,18 +55,32 @@ async function draw() {
   document.querySelectorAll('dialog').forEach(d => d.close());
   if (go !== 'play') last = location.hash || '#/home';
   document.title = 'Kopyo';
+  const at = go === 'agents' ? 'admin' : go;
+  const put = (...els) => { document.body.dataset.view = go; fill(app, go !== 'play' && topbar(at), els); };
+  const slow = setTimeout(() => { if (mine === drawing) { put(waiting(go)); scrollTo(0, 0); } }, 160);        // quick answers need no grey shapes
   let el;
   try { el = await SCREENS[go](view, decodeURIComponent(arg)); } catch (e) {
-    if (!me.user) return;
-    el = [topbar(''), h('main.tpage', h('.empty', h('h1', e.code === 404 ? 'That is not here' : 'This did not load'), h('p', e.message),
-      h('.acts', button('Try again', draw, 'pri'), h('a.btn', { href: '#/home' }, 'Home'))))];
-  }
+    if (!me.user || mine !== drawing) return;
+    clearTimeout(slow);
+    enter(null);
+    document.body.dataset.view = 'oops';
+    fill(app, topbar(at), h('main.page', h('.empty.tall', h('h1', e.code === 404 ? 'That is not here' : 'This did not load'), h('p', e.message),
+      h('.acts', button('Try again', draw, 'pri'), h('a.btn', { href: '#/home' }, 'Home')))));
+    return;
+  } finally { clearTimeout(slow); }
   if (mine !== drawing || !el) return;
-  document.body.dataset.view = go;
-  fill(app, el);
-  scrollTo(0, 0);
+  put(el);
+  scrollTo(0, back ? heights.get(entry) : 0);
+  dispatchEvent(new Event('scroll'));
+  shown.ready = true;
   view.shown?.();
 }
+addEventListener('keydown', e => {
+  if (e.key !== '/' || e.ctrlKey || e.metaKey || !me.user || document.body.dataset.view === 'play' || document.querySelector('dialog[open]') || e.target.closest?.('input,textarea,select')) return;
+  e.preventDefault();
+  const box = document.querySelector('.search input');
+  if (box) box.focus(); else location.hash = '#/discover/search';
+});
 
 // -- the doors: first run, sign in, second step ----------------------------------------------------------------
 function gate(heading, text, fields, label, submit, extra) {
@@ -56,9 +90,13 @@ function gate(heading, text, fields, label, submit, extra) {
   const form = h('form.stack', { onsubmit: async e => {
     e.preventDefault();
     go.disabled = true; err.hidden = true;
-    try { await submit(values(form)); await session(); } catch (x) { err.textContent = x.message; err.hidden = false; form.querySelector('input[type=password],input')?.select(); }
+    try { await submit(values(form)); await session(); } catch (x) { err.textContent = x.message; err.hidden = false; (form.querySelector('.peek input') || form.querySelector('input'))?.select(); }
     go.disabled = false;
   } }, h('span.brand', 'kopyo'), h('h1', heading), h('p', text), fields, err, go, extra);
+  for (const i of form.querySelectorAll('input[type=password]')) {       // typed on a phone or a TV, it helps to see it
+    const eye = h('button.round', { type: 'button', 'aria-label': 'Show the password', 'aria-pressed': 'false', title: 'Show the password', onclick: () => { const on = i.type === 'password'; i.type = on ? 'text' : 'password'; eye.setAttribute('aria-pressed', String(on)); i.focus(); } }, ico('eye')), wrap = h('.peek');
+    i.replaceWith(wrap); wrap.append(i, eye);
+  }
   fill(app, h('main.gate', form));
   form.querySelector('input')?.focus();
 }
@@ -73,6 +111,7 @@ export async function session() {
   me.csrf = s.csrf || ''; me.user = s.user || null; me.version = s.version || '';
   if (me.user) return draw();
   shown?.stop(); shown = null; drawing++;
+  heights.clear(); forgetPlaces();         // the next person starts fresh
   document.querySelectorAll('dialog').forEach(d => d.close());
   if (s.setup_needed) {
     if (s.setup_problem) return gate('Almost there', s.setup_problem, null, 'Try again', async () => {});

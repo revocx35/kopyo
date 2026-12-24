@@ -20,7 +20,7 @@ A scan every 30 minutes, and after changes, lists the folders, reads names (`nam
 ## Playback
 `transcode.plan` picks the cheapest way the browser can play: the file itself (with ranges), the same video repackaged as HLS, or converted video. Conversion uses VAAPI or NVENC, tested at start with a real encode, and falls back to the processor when one file fails. HDR is tone-mapped for SDR screens.
 
-A session belongs to one player. Its ffmpeg is paused when far enough ahead, watched segments are deleted, and it ends 75 seconds after the last sign of life. Seeking outside the buffer starts a new *generation* at that place, so the page's clock is `offset + currentTime`. A newer seek makes an older one answer 409. Progress saves carry the time they were taken, so a delayed one cannot undo a newer one or a mark set by hand.
+A session belongs to one player. Its ffmpeg is paused when far enough ahead, watched segments are deleted, and it ends 75 seconds after the last sign of life. Seeking outside the buffer starts a new *generation* at that place, so the page's clock is `offset + currentTime`. A newer seek makes an older one answer 409. If they arrive in the wrong order, the page asks for the newer one again. Progress saves carry the time they were taken, so a delayed one cannot undo a newer one or a mark set by hand.
 
 **Intros and credits** come from chapter names, else from comparing sound: chromaprint fingerprints of the episodes of a season, where the longest stretch two episodes share near the start is the theme song. In longer seasons several pairs must agree.
 
@@ -41,8 +41,11 @@ One loop (`acquire.py`, every 15 s) moves each open request. Radarr and Sonarr s
 ## ADM
 A job starts an agent on another machine: Claude Code through telerouter (its sessions API takes extra tools only for Claude Code), or Claude Code, Codex or Hermes directly over SSH. `Adm.runners()` lists what is set up; the job keeps the admin's choice in `runner` and `model`, and an empty model means the default of that agent. Codex runs with `--ignore-user-config`, so the owner's own tool servers stay out of the job, and its events are translated by `sshrun.from_codex`. It gets a task text and a token for Kopyo's MCP server: look at the title's folder, start an upload, import, finish or give up. Uploads can be resumed. A file is checked to be a playable video before it is placed. Long copies go on in the background while the agent asks again; a shutdown stops them cleanly, and an import cut off by a crash is recognised when the agent repeats it. A half-written file is removed only when it is the very one Kopyo noted down as its own. A stopped agent is reminded, then the job fails and the request goes back to the normal way.
 
+## Home
+`shelves.py` groups the library into rows by genre. A row needs at least five titles, a title stands in at most two rows, big genres are split into movies and shows, and small libraries get few rows instead of thin ones. Order and featured titles change daily, not per visit. Rows need genres: catalogue searches answer without them, so a scan fetches the details of titles that lack them. Nothing of this is stored in new tables.
+
 ## The page
-Hash routes, one screen at a time, elements built by `h()` from text only. `ui.js` holds the backdrop ("room"), whose dark tone colours the page. A screen gets a `view` object whose timers, clean-ups and backdrop calls do nothing once it was left.
+Hash routes (`#/movies/<genre>` and the like for a filtered wall), one screen at a time, elements built by `h()` from text only. `ui.js` holds the backdrop ("room"), whose dark tone colours the page. A screen gets a `view` object whose timers, clean-ups and backdrop calls do nothing once it was left. Going back restores the scroll position and, on Discover, what was loaded. Phones get the main navigation as a bar at the bottom. Motion is switched off for people whose system asks for that.
 
 ## Threat model
 Kopyo may face the internet. Protected: accounts, service keys, the media folders, the machines agents run on.
