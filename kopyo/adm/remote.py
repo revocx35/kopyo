@@ -7,13 +7,14 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import ssl
 
 import httpx
 
 from .. import __version__
 from ..net import RemoteError, body_of
-from .config import Telerouter
+from .config import AGENTS, MODEL_RE, Telerouter
 
 log = logging.getLogger("kopyo.adm.remote")
 
@@ -31,6 +32,31 @@ def _detail(code: int, body: bytes) -> str:
         if isinstance(d, str):
             return d[:300]
     return f"HTTP {code}"
+
+
+def offered(machines: object) -> list[dict]:
+    """telerouter's list of machines, only what Kopyo uses and only in the expected form."""
+    out = []
+    for m in machines if isinstance(machines, list) else []:
+        mid = str(m.get("id") or "") if isinstance(m, dict) else ""
+        if not re.match(r"^[A-Za-z0-9_-]{1,32}$", mid):
+            continue
+        kind, models, default = str(m.get("agent_kind") or "claude"), m.get("models"), str(m.get("default_model") or "")
+        # versions before 0.46 say nothing about tools and give them to Claude Code only
+        problem = "" if m.get("supports_mcp_servers", kind == "claude") else "telerouter can't give it Kopyo's tools; update telerouter"
+        if not problem and m.get("state", "ready") != "ready":
+            problem = "telerouter can't reach it now"
+        out.append({"id": mid, "name": " ".join(str(m.get("name") or mid).split())[:64], "kind": kind, "problem": problem,
+                    "agent": AGENTS.get(kind, "") or " ".join(kind.split())[:32], "default_model": default if MODEL_RE.match(default) else "",
+                    "models": [x for x in models if isinstance(x, str) and x and MODEL_RE.match(x)][:100] if isinstance(models, list) else []})
+    return out
+
+
+def main_machine(cfg: Telerouter, machines: list[dict]) -> dict | None:
+    """The machine that plain "telerouter" means: the one in the settings, else the only one, else a Claude Code one."""
+    if cfg.machine:
+        return next((m for m in machines if cfg.machine.lower() in (m["id"].lower(), m["name"].lower())), None)
+    return next((m for m in machines if m["kind"] == "claude"), machines[0] if machines else None)
 
 
 class TelerouterClient:

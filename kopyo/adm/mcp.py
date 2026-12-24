@@ -26,6 +26,7 @@ from .. import __version__
 from ..probe import ProbeError, probe
 from ..security import Locked, bearer, new_token, token_hash
 from . import library
+from .config import via_telerouter
 from .store import ACTIVE
 
 log = logging.getLogger("kopyo.adm.mcp")
@@ -113,7 +114,7 @@ class McpServer:
         # from the machine itself, not the job's saved runtime: the agent's first calls can arrive before ADM
         # has stored the runtime of the turn it just started (that race once handed out an empty upload URL)
         runner = job.get("runner") or "telerouter"
-        if runner != "telerouter":
+        if not via_telerouter(runner):
             m = next((x for x in self.st.store.config.machines if x.id == runner), None)
             if m:
                 return f"http://127.0.0.1:{m.tunnel_port}"

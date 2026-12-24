@@ -367,6 +367,53 @@ def test_default_model_for_telerouter(rig, admin):
     assert rig.tele.created[0]["model"] == "sonnet"
 
 
+FLEET = [{"id": "h1", "name": "hermes", "agent_kind": "hermes", "state": "ready", "supports_mcp_servers": True,
+          "models": ["deepseek:flash", "bad name"], "default_model": "deepseek:flash"},
+         {"id": "c1", "name": "claude", "agent_kind": "claude", "state": "ready", "supports_mcp_servers": True, "models": ["opus"], "default_model": ""},
+         {"id": "x1", "name": "codex", "agent_kind": "codex", "state": "offline", "supports_mcp_servers": True, "models": [], "default_model": ""},
+         {"id": "../x", "name": "odd"}, "nonsense"]
+
+
+def test_telerouters_agents_can_be_chosen(rig, admin):
+    rig.tele.machines = FLEET
+    rig.acq.adm._looked = -1e9
+    runners = {x["id"]: x for x in admin.get("/api/admin/adm").json()["runners"]}
+    assert list(runners) == ["telerouter", "tr:h1", "tr:x1"]               # the plain one stays Claude Code, as before
+    assert runners["telerouter"]["label"] == "Claude Code (through telerouter)" and runners["telerouter"]["models"] == ["opus"]
+    assert runners["tr:h1"]["models"] == ["deepseek:flash"] and "reach" in runners["tr:x1"]["problem"]
+    r = rig.ask()
+    rig.turn()
+    give = lambda **b: admin.post(f"/api/admin/requests/{r['id']}/adm", json=b)
+    assert give(runner="tr:x1").status_code == 409 and give(runner="tr:zz").status_code == 422
+    assert give(runner="tr:h1", model="deepseek:pro").json()["state"] == "adm"
+    rig.work()
+    assert (rig.tele.created[0]["machine"], rig.tele.created[0]["model"]) == ("h1", "deepseek:pro")
+    job = rig.get(r["id"])["jobs"][0]
+    assert rig.acq.adm.db.request(job)["session_id"] == "s_1"
+    rig.tele.state = "lost"                                                # telerouter restarted: wait, but not for ever
+    rig.work()
+    assert rig.acq.adm.db.request(job)["state"] in ("starting", "working")
+    rig.acq.adm.db.x("UPDATE requests SET updated=updated-2000 WHERE id=?", (job,))
+    rig.work()
+    assert rig.acq.adm.db.request(job)["state"] == "failed"
+
+
+def test_default_agent_of_telerouter(rig, admin):
+    rig.tele.machines = FLEET
+    rig.acq.adm._looked = -1e9
+    save = lambda **a: admin.put("/api/admin/adm", json={"agent": a})
+    admin.get("/api/admin/adm")
+    save(telerouter_model="sonnet")
+    assert save(default_runner="tr:zz").status_code == 404
+    assert save(default_runner="tr:h1").json()["agent"]["telerouter_model"] == ""      # "sonnet" is no Hermes model
+    save(default_runner="telerouter", telerouter_model="sonnet")
+    r = rig.ask()
+    rig.turn()
+    admin.post(f"/api/admin/requests/{r['id']}/adm")
+    rig.work()
+    assert (rig.tele.created[0]["machine"], rig.tele.created[0]["model"]) == ("c1", "sonnet")
+
+
 def test_connection_tests(rig, admin, world):
     t = lambda w: admin.post(f"/api/admin/test/{w}").json()
     assert t("radarr") == {"ok": True, "message": "Connected, version 6.0", "version": "6.0", "profiles": [{"id": 4, "name": "HD-1080p"}], "roots": ["/data/movies"]}

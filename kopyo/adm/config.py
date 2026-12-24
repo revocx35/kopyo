@@ -10,6 +10,14 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 AGENTS = {"claude": "Claude Code", "codex": "Codex", "hermes": "Hermes"}      # what can run a job
+RUNNER_MAX = 40
+
+
+def via_telerouter(runner: str) -> bool:
+    """"telerouter" = the machine named in the settings (or the obvious one), "tr:<id>" = another of its machines."""
+    return runner == "telerouter" or runner.startswith("tr:")
+
+
 HTTPS_RE = re.compile(r"^https://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/%-]*)?$")
 NAME_RE = re.compile(r"^[^\x00-\x1f<>]{1,64}$")
 
@@ -83,14 +91,8 @@ class AgentSettings(BaseModel):
     job_timeout_hours: float = Field(default=12, ge=0.25, le=72)
     max_nudges: int = Field(default=2, ge=0, le=5)        # "you stopped without finishing" reminders
     keep_sessions: bool = False         # leave finished jobs' tmux sessions / job folders (debugging)
-    default_runner: str = Field(default="telerouter", max_length=16)   # "telerouter" or a machine id
-    telerouter_model: str = ""          # model for telerouter jobs; "" = the agent's own default
-    telerouter_models: list[str] = Field(default_factory=list, max_length=20)   # suggestions for telerouter jobs
-
-    @field_validator("telerouter_models")
-    @classmethod
-    def _tm(cls, v: list[str]) -> list[str]:
-        return [m for m in (_model(x) for x in v) if m]
+    default_runner: str = Field(default="telerouter", max_length=RUNNER_MAX)   # "telerouter", "tr:<id>" or a machine id
+    telerouter_model: str = ""          # the model when default_runner is one of telerouter's; "" = the agent's own default
 
     @field_validator("telerouter_model")
     @classmethod

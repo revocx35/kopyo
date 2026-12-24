@@ -42,7 +42,7 @@ Intel and AMD: set `COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml` and 
 
 ### ADM's agents
 
-ADM needs a machine with Claude Code, Codex or Hermes signed in. telerouter can only start Claude Code for it; Codex and Hermes need the direct connection. Set up as many as you like, choose a default agent and model, and pick another one when you give a single request to ADM. Two ways to reach it, under Admin → Connections → ADM:
+ADM needs a machine with Claude Code, Codex or Hermes signed in. telerouter (0.46 or newer) offers every agent it allows apps to start; older versions only Claude Code. Set up as many as you like, choose a default agent and model, and pick another one when you give a single request to ADM. Two ways to reach it, under Admin → Connections → ADM:
 
 - **SSH**: add the machine, put Kopyo's public key in that user's `authorized_keys`, confirm the host key, press Test. The agent reaches Kopyo through the same SSH connection.
 - **telerouter**: its address, a token that may start agent sessions, and Kopyo's own address in return.

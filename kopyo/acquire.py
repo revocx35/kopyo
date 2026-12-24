@@ -23,7 +23,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .adm.api import Adm
-from .adm.config import MODEL_RE
+from .adm.config import MODEL_RE, RUNNER_MAX
 from .adm.library import LibraryError, clean_rel
 from .adm.store import ACTIVE as JOB_ACTIVE
 from .arr import Arr, Qbittorrent, Status
@@ -547,7 +547,7 @@ class New(BaseModel):
 
 class Give(BaseModel):
     """Which agent and model an admin wants for this one; empty = what the settings say."""
-    runner: str = Field(default="", max_length=16)
+    runner: str = Field(default="", max_length=RUNNER_MAX)
     model: str = Field(default="", pattern=MODEL_RE.pattern)
 
 
@@ -632,8 +632,13 @@ def register(app: FastAPI, ctx: Ctx, acq: Acquire) -> None:
     @app.post("/api/admin/requests/{rid}/adm")
     async def to_adm(rid: int, request: Request, body: Give | None = None):
         body = body or Give()
-        if body.runner and body.runner not in {x["id"] for x in acq.adm.runners()}:
-            raise HTTPException(422, "That agent is not set up.")
+        if body.runner:
+            await acq.adm.look()
+            chosen = next((x for x in acq.adm.runners() if x["id"] == body.runner), None)
+            if not chosen:
+                raise HTTPException(422, "That agent is not set up.")
+            if chosen["problem"]:
+                raise HTTPException(409, f"{chosen['label']}: {chosen['problem']}")
         await acq.to_adm(find(rid, request), body.runner, body.model)
         return acq.view(find(rid, request), request.state.user)
 

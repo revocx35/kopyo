@@ -107,13 +107,14 @@ class FakeQbit:
 class FakeTelerouter:
     def __init__(self):
         self.created, self.closed, self.state, self.turns = [], [], "working", 0
+        self.machines = [{"name": "agents"}]
 
     def __call__(self, r):
         p = r.url.path
         if r.headers.get("authorization") != "Bearer trm_" + "x" * 30:
             return J({"detail": "no"}, 401)
         if p == "/v1/machines":
-            return J({"machines": [{"name": "agents"}]})
+            return J({"machines": self.machines})
         if p == "/v1/sessions":
             self.created.append(json.loads(r.content))
             return J({"id": f"s_{len(self.created)}", "name": "x", "machine": "agents", "folder": "f", "state": "working", "turns": 0})

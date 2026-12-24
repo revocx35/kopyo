@@ -19,7 +19,8 @@ from typing import TYPE_CHECKING
 
 from .. import security
 from ..net import RemoteError
-from .remote import TelerouterClient
+from .config import via_telerouter
+from .remote import TelerouterClient, main_machine, offered
 from .sshrun import SshError, SshRunner
 from .store import ACTIVE, FINISHED
 
@@ -30,6 +31,7 @@ log = logging.getLogger("kopyo.adm.jobs")
 
 TICK = 10.0
 RETRY_START = 60.0
+LOST_S = 1800.0
 MAX_STARTS = 30                # half an hour of trying to start an agent, then the job fails and goes back
 KIND_WORD = {"movies": "movie", "shows": "TV show"}
 
@@ -138,7 +140,7 @@ class Jobs:
         rows = db.outstanding()
         active = [j for j in rows if j["state"] in ACTIVE]
         queued = [j for j in rows if j["state"] == "queued"]
-        tr_jobs = [j for j in active if j["runner"] == "telerouter"]
+        tr_jobs = [j for j in active if via_telerouter(j["runner"])]
         if tr_jobs:
             try:
                 async with self.client() as tr:
@@ -147,10 +149,10 @@ class Jobs:
             except RemoteError as e:
                 log.info("telerouter: %s", e)
         for j in active:
-            if j["runner"] != "telerouter":
+            if not via_telerouter(j["runner"]):
                 await self._check_ssh(j)
         for j in db.to_clean():              # finished jobs whose agent is still there
-            await (self._cleanup_telerouter(j) if j["runner"] == "telerouter" else self._cleanup_ssh(j))
+            await (self._cleanup_telerouter(j) if via_telerouter(j["runner"]) else self._cleanup_ssh(j))
         free = self.st.store.config.agent.max_concurrent - len([j for j in db.outstanding() if j["state"] in ACTIVE])
         now = time.time()
         for j in queued:
@@ -176,8 +178,8 @@ class Jobs:
         cfg = self.st.store.config
         db = self.st.db
         lib = self.st.store.library(j["library_id"])
-        m = self.machine(j["runner"]) if j["runner"] != "telerouter" else None
-        if j["runner"] == "telerouter":
+        m = self.machine(j["runner"]) if not via_telerouter(j["runner"]) else None
+        if via_telerouter(j["runner"]):
             problem = ("Kopyo's address for agents is not set (Admin, Built-in ADM)" if not cfg.agent.adm_url else
                        "telerouter is not set up (Admin, Built-in ADM)"
                        if not (cfg.telerouter.url and cfg.telerouter.token) else "")
@@ -188,7 +190,7 @@ class Jobs:
             await self._requeue(j, problem)
             return
         token = security.new_token("adj_")
-        model = j["model"] or (m.default_model if m else cfg.agent.telerouter_model)
+        model = j["model"] or (m.default_model if m else (cfg.agent.telerouter_model if j["runner"] == cfg.agent.default_runner else ""))
         if not db.move(j["id"], ("queued",), state="starting", token_hash=security.token_hash(token), message="", stage="starting",
                   error="", started=time.time(), attempts=j["attempts"] + 1, nudges=0, session_turns=0,
                   session_id="", session_name="", runtime="{}"):
@@ -205,12 +207,18 @@ class Jobs:
             server["tls_ca"] = self.st.tls_ca_pem
         body = {"name": name, "folder": f"{cfg.telerouter.folder.rstrip('/')}/{j['id']}", "prompt": prompt,
                 "timeout": int(min(cfg.agent.job_timeout_hours * 3600, 86_400)), "mcp_servers": [server]}
-        if cfg.telerouter.machine:
+        if j["runner"] != "telerouter":
+            body["machine"] = j["runner"][3:]
+        elif cfg.telerouter.machine:
             body["machine"] = cfg.telerouter.machine
         if model:
             body["model"] = model
         try:
             async with self.client() as tr:
+                if "machine" not in body:         # telerouter wants a name as soon as there is more than one
+                    main = main_machine(cfg.telerouter, offered(await tr.machines()))
+                    if main:
+                        body["machine"] = main["id"]
                 s = await tr.create(**body)
         except RemoteError as e:
             await self._requeue(j, str(e))  # telerouter down or refusing: back to the queue, retry in a minute
@@ -297,6 +305,9 @@ class Jobs:
             db.event(j["id"], "state", "the agent is working on it")
         elif state == "failed":
             await self.finish(j["id"], "failed", error=f"agent session failed: {s.get('error') or 'unknown'}")
+        elif state == "lost" and time.time() - j["updated"] > LOST_S:
+            # telerouter restarted, or stopped waiting. The agent may still be at work, then it reports to Kopyo itself
+            await self.finish(j["id"], "failed", error="telerouter lost the agent and nothing was heard from it since")
         elif state == "closed":
             await self.finish(j["id"], "failed", error="the agent session was closed")
         elif state == "idle" and int(s.get("turns") or 0) > j["session_turns"]:
@@ -364,7 +375,7 @@ class Jobs:
     async def message(self, j: dict, text: str) -> str:
         """The owner writes to the agent: telerouter types it in; over SSH it is queued for the next turn."""
         cfg = self.st.store.config
-        if j["runner"] == "telerouter":
+        if via_telerouter(j["runner"]):
             async with self.client() as tr:
                 await tr.send(j["session_id"], f"[ADM, from the owner about request {j['id']}] {text}",
                               timeout=int(min(cfg.agent.job_timeout_hours * 3600, 86_400)))
@@ -376,8 +387,8 @@ class Jobs:
 
     def agent_label(self, j: dict) -> str:
         """Where and with what a request runs, for the request page."""
-        if j["runner"] == "telerouter":
-            return " · ".join(x for x in ("telerouter", j["session_name"] and f"tmux {j['session_name']}", j["model"]) if x)
+        if via_telerouter(j["runner"]):
+            return " · ".join(x for x in ("telerouter", j["session_name"], j["model"]) if x)
         m = self.machine(j["runner"])
         model = j["model"] or self.st.db.runtime(j["id"]).get("model") or (m.default_model if m else "")
         kind = m.agent if m else "?"
@@ -385,7 +396,7 @@ class Jobs:
 
     def screen(self, j: dict) -> str | None:
         """SSH jobs: the agent's recent output; None for telerouter jobs (ask telerouter)."""
-        if j["runner"] == "telerouter":
+        if via_telerouter(j["runner"]):
             return None
         return "\n".join(self.st.db.runtime(j["id"]).get("screen") or []) or "(no output yet)"
 
@@ -403,11 +414,11 @@ class Jobs:
         self.discard_uploads(rid)
         if self.on_finish:
             self.on_finish(rid)
-        if j["runner"] != "telerouter" or (j["session_id"] and not cfg.agent.keep_sessions):
+        if not via_telerouter(j["runner"]) or (j["session_id"] and not cfg.agent.keep_sessions):
             # the job loop cleans up, so whoever ended the job does not wait for another machine. An agent that ended
             # it itself is still finishing its turn: let it (max 3 min)
             rt = db.runtime(rid)
-            rt["cleanup_after"] = time.time() + (180 if by_agent and j["runner"] != "telerouter" else 0)
+            rt["cleanup_after"] = time.time() + (180 if by_agent and not via_telerouter(j["runner"]) else 0)
             db.set_runtime(rid, rt)
         self.wake()
 

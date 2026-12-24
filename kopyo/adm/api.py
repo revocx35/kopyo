@@ -8,6 +8,7 @@ import contextlib
 import logging
 import re
 import time
+from collections import Counter
 from pathlib import Path
 from typing import BinaryIO
 
@@ -20,10 +21,10 @@ from .. import security
 from ..config import merge_secrets, redact
 from ..ctx import Ctx, validate
 from ..net import RemoteError
-from .config import AGENTS, MODEL_RE, AgentSettings, Machine, Telerouter
+from .config import AGENTS, MODEL_RE, AgentSettings, Machine, Telerouter, via_telerouter
 from .jobs import Jobs, gone
 from .mcp import McpServer
-from .remote import TelerouterClient
+from .remote import TelerouterClient, main_machine, offered
 from .sshrun import SshError, fetch_host_key, fingerprint
 from .state import State
 from .store import ACTIVE
@@ -94,6 +95,8 @@ class Adm:
         self.mcp = McpServer(self.st)
         self.db = self.st.db
         self.locks: dict[str, asyncio.Lock] = {}          # per upload, for both listeners
+        self.offered: list[dict] = []                      # telerouter's machines, when last asked
+        self._asked, self._looked = ("", ""), 0.0
         self.ending: set[asyncio.Task] = set()            # uploads whose last disk operation is still running
 
     async def start(self) -> None:
@@ -108,7 +111,7 @@ class Adm:
         """Why ADM (or this one of its agents) can't take a job right now; '' = ready."""
         c = self.ctx.cfg.adm
         runner = runner or c.agent.default_runner
-        if runner == "telerouter":
+        if via_telerouter(runner):
             if not (c.telerouter.url and c.telerouter.token):
                 return "no agent is set up yet"
             return "" if c.agent.adm_url else "Kopyo's address for agents is not set"
@@ -125,17 +128,38 @@ class Adm:
         self.jobs.wake()
         return j["id"]
 
+    async def look(self) -> None:
+        """Ask telerouter which agents it offers. Without an answer the last list stays."""
+        c = self.ctx.cfg.adm.telerouter
+        if not (c.url and c.token) or self._asked == (c.url, c.token) and time.monotonic() - self._looked < 30:
+            return
+        if self._asked != (c.url, c.token):
+            self.offered = []
+        self._asked, self._looked = (c.url, c.token), time.monotonic()
+        try:
+            async with asyncio.timeout(6), TelerouterClient(c, transport=self.ctx.transport) as tr:
+                self.offered = offered(await tr.machines())
+        except (RemoteError, TimeoutError) as e:
+            log.info("telerouter's machines: %s", e)
+
     def runners(self) -> list[dict]:
-        """What an admin can choose from when giving a request to ADM."""
-        c = self.ctx.cfg.adm
-        out = []
+        """What an admin can choose from when giving a request to ADM. Call look() first."""
+        c, out = self.ctx.cfg.adm, []
         if c.telerouter.url and c.telerouter.token:
-            # telerouter hands Kopyo's tools only to Claude Code sessions
-            out.append({"id": "telerouter", "name": "telerouter", "agent": AGENTS["claude"], "default_model": c.agent.telerouter_model,
-                        "models": c.agent.telerouter_models or ["opus", "sonnet", "haiku"], "problem": self.problem("telerouter")})
+            main = main_machine(c.telerouter, self.offered)
+            many = Counter(m["agent"] for m in self.offered)
+            some = self.offered if main else [{"id": "", "name": "", "kind": "claude", "agent": AGENTS["claude"], "models": [], "default_model": "",
+                                               "problem": ""}, *self.offered]
+            for m in sorted(some, key=lambda m: m is not main):
+                rid = "telerouter" if m is main or not m["id"] else f"tr:{m['id']}"
+                own = c.agent.telerouter_model if rid == c.agent.default_runner else ""
+                out.append({"id": rid, "name": m["name"], "agent": m["agent"], "agent_default": m["default_model"], "default_model": own or m["default_model"],
+                            "label": f"{m['agent']} ({m['name'] + ', ' if many[m['agent']] > 1 and m['name'] else ''}through telerouter)",
+                            "models": m["models"] or (["opus", "sonnet", "haiku"] if m["kind"] == "claude" else []),
+                            "problem": self.problem("telerouter") or m["problem"]})
         for m in c.machines:
-            out.append({"id": m.id, "name": m.name, "agent": m.agent, "default_model": m.default_model or m.agent_default,
-                        "models": list(dict.fromkeys([*m.models, *m.available_models])), "problem": self.problem(m.id)})
+            out.append({"id": m.id, "name": m.name, "agent": m.agent, "agent_default": m.agent_default, "default_model": m.default_model or m.agent_default,
+                        "label": f"{m.agent} on {m.name}", "models": list(dict.fromkeys([*m.models, *m.available_models])), "problem": self.problem(m.id)})
         return out
 
     async def cancel(self, job_id: str) -> None:
@@ -278,6 +302,7 @@ def register(app: FastAPI, ctx: Ctx, adm: Adm) -> None:
 
     @app.get("/api/admin/adm")
     async def get_adm(request: Request):
+        await adm.look()
         return view(request)
 
     @app.put("/api/admin/adm")
@@ -293,11 +318,17 @@ def register(app: FastAPI, ctx: Ctx, adm: Adm) -> None:
         if "agent" in body:
             old = c.agent.model_dump()
             new["agent"] = validate(AgentSettings, old | {k: v for k, v in body["agent"].items() if k in old and v is not None})
-            if new["agent"].default_runner != "telerouter":
-                find(new["agent"].default_runner)
+            if new["agent"].default_runner != c.agent.default_runner:
+                if not via_telerouter(new["agent"].default_runner):
+                    find(new["agent"].default_runner)
+                elif new["agent"].default_runner not in {x["id"] for x in adm.runners()}:
+                    raise HTTPException(404, "telerouter does not offer that agent.")
+                if "telerouter_model" not in body["agent"]:
+                    new["agent"].telerouter_model = ""          # it belonged to the other agent
         for k, v in new.items():
             setattr(c, k, v)
         ctx.store.save()
+        await adm.look()
         adm.jobs.wake()
         return view(request)
 

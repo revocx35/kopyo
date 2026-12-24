@@ -2,7 +2,7 @@
 import { act, button, cap, dialog, fill, get, h, ico, post, toast } from './ui.js';
 
 // "Codex on nas", "Claude Code (through telerouter)"
-export const runnerName = r => r.id === 'telerouter' ? `${r.agent} (through telerouter)` : `${r.agent} on ${r.name}`;
+export const runnerName = r => r.label;
 export const defaultName = model => model ? `Default (${model})` : 'Default, the agent decides';
 const MODEL = /^[A-Za-z0-9._:/[\]@+-]{1,100}$/, MOST = 60;
 

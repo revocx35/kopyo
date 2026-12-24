@@ -236,7 +236,7 @@ export async function agents(v) {
       const r = x.url ? await post('/api/admin/adm/test') : { ok: true, message: 'Saved' };
       paint(); toast(r.message);
     }); } }, field('Address', 'url', { value: tr.url, placeholder: 'https://telerouter.lan:8443' }), field('Token', 'token', { type: 'password', autocomplete: 'new-password', placeholder: tr.token_set ? 'Saved. Type to replace it' : 'trm_…' }),
-    field('Machine', 'machine', { value: tr.machine, placeholder: 'The only one that allows it' }), field('Its certificate', 'ca_pem', { rows: 3, value: tr.ca_pem, placeholder: '-----BEGIN CERTIFICATE-----' }, 'Only when it uses its own (telerouter offers it as /ca.pem)'),
+    field('Machine', 'machine', { value: tr.machine, placeholder: 'Chosen by Kopyo' }, 'Which of its machines is the usual one. The others can be chosen too'), field('Its certificate', 'ca_pem', { rows: 3, value: tr.ca_pem, placeholder: '-----BEGIN CERTIFICATE-----' }, 'Only when it uses its own (telerouter offers it as /ca.pem)'),
     field("Kopyo's address for the agent", 'adm_url', { value: g.adm_url || a.suggested_url }), h('.formend', h('button.btn.pri', 'Save and test')));
     fill(main, h('.phead', h('a.round', { href: '#/admin', 'aria-label': 'Back to Admin', title: 'Back to Admin' }, ico('back')), h('h1', 'ADM')), h('div',
       panel('How it works', h('p', 'When Radarr, Sonarr and qBittorrent get nowhere, ADM sends an AI agent to find the title elsewhere, check it, and put it into your library.'), state, form),
@@ -252,7 +252,7 @@ export async function agents(v) {
       paint();
     }));
     // the default of the default: what the machine's agent uses when nothing is chosen
-    if (run) model.set(run.models, own ? own.agent_default : '', own ? own.default_model : g.telerouter_model);
+    if (run) model.set(run.models, run.agent_default, own ? own.default_model : g.telerouter_model);
     fill(state, h('p' + (a.problem ? '.warn' : '.ok'), a.problem ? `Not ready: ${a.problem}.` : 'Ready'),
         h('label.sw.long', h('span', 'Default agent'), select([...a.runners.map(r => [r.id, runnerName(r)]), ...(a.runners.some(r => r.id === g.default_runner) ? [] : [[g.default_runner, 'None yet']])], g.default_runner, x => act(null, async () => { await saveAgent({ default_runner: x }); paint(); }), 'Default agent')),
         run && h('.sw.col', h('span', 'Default model', h('small', 'ADM uses this agent and model when it takes over by itself')), model),
