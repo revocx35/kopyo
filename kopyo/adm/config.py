@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+AGENTS = {"claude": "Claude Code", "codex": "Codex", "hermes": "Hermes"}      # what can run a job
 HTTPS_RE = re.compile(r"^https://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/%-]*)?$")
 NAME_RE = re.compile(r"^[^\x00-\x1f<>]{1,64}$")
 
@@ -83,12 +84,18 @@ class AgentSettings(BaseModel):
     max_nudges: int = Field(default=2, ge=0, le=5)        # "you stopped without finishing" reminders
     keep_sessions: bool = False         # leave finished jobs' tmux sessions / job folders (debugging)
     default_runner: str = Field(default="telerouter", max_length=16)   # "telerouter" or a machine id
+    telerouter_model: str = ""          # model for telerouter jobs; "" = the agent's own default
     telerouter_models: list[str] = Field(default_factory=list, max_length=20)   # suggestions for telerouter jobs
 
     @field_validator("telerouter_models")
     @classmethod
     def _tm(cls, v: list[str]) -> list[str]:
         return [m for m in (_model(x) for x in v) if m]
+
+    @field_validator("telerouter_model")
+    @classmethod
+    def _dm(cls, v: str) -> str:
+        return _model(v)
 
     _url = field_validator("adm_url")(classmethod(lambda cls, v: _https(v)))
 
@@ -111,7 +118,7 @@ class Machine(BaseModel):
     port: int = Field(default=22, ge=1, le=65535)
     username: str
     host_key: str = ""                  # pinned OpenSSH public host key (fetched, confirmed by the admin)
-    kind: Literal["claude", "hermes"] = "claude"
+    kind: Literal["claude", "codex", "hermes"] = "claude"
     # ADM's own default for its jobs on this machine, passed as --model (Hermes: "provider:model" -> --provider/--model).
     # It never changes Claude Code's or Hermes' own default; "" = let the agent use its own default.
     default_model: str = ""
@@ -124,6 +131,8 @@ class Machine(BaseModel):
     permission_mode: Literal["default", "acceptEdits", "auto", "bypassPermissions", "dontAsk"] = "auto"  # Claude
     hermes_provider: str = ""           # Hermes --provider ("" = its default)
     hermes_yolo: bool = True            # Hermes: run tools without asking (nobody can answer a prompt)
+    # Codex: "workspace-write" lets it change only the job's folder (and use the network), the other one everything
+    codex_sandbox: Literal["workspace-write", "danger-full-access"] = "workspace-write"
     folder: str = "~/kopyo-jobs"          # job folders are created below this
     tunnel_port: int = Field(default=47910, ge=1024, le=65535)   # loopback port on the machine -> ADM
     enabled: bool = True
@@ -174,6 +183,10 @@ class Machine(BaseModel):
     @classmethod
     def _ad(cls, v: str) -> str:
         return _model(v)
+
+    @property
+    def agent(self) -> str:
+        return AGENTS[self.kind]
 
     def split_model(self, model: str) -> tuple[str, str]:
         """Hermes: "provider:model" -> (provider, model) when the prefix is one of its providers, else

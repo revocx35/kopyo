@@ -9,12 +9,15 @@ Per job: `<folder>/<request id>/` is the agent's working folder; `.adm/` in it (
 the MCP config (job token, 0600), the launch script, the agent's JSON event stream (`out-N.jsonl`), stderr and its
 exit code. A turn runs as `setsid nohup sh .adm/run-N.sh`, so it survives ADM restarts and lost connections; ADM
 reads the stream from a stored offset. A follow-up turn (a reminder, the owner's message) resumes the agent's own
-session (`claude --resume <id>`, `hermes chat --resume <id>`).
+session (`claude --resume <id>`, `hermes chat --resume <id>`, `codex exec resume <id>`).
 
 Claude Code: `claude -p --output-format stream-json --verbose --strict-mcp-config --mcp-config ... --settings ...`
 (only ADM's MCP server, its tools pre-allowed). Hermes keeps MCP servers in its global config.yaml, so each job gets
 its own HERMES_HOME: links to everything in ~/.hermes (credentials, sessions, skills) except config.yaml, which is a
 copy with `mcp_servers` replaced by ADM's server and `hooks` dropped - the owner's own Hermes is never edited.
+Codex: `codex exec --json --ignore-user-config` with ADM's MCP server given on the command line (its token comes from
+a 0600 file through the environment), so the owner's own MCP servers and settings stay out of the job; its sign-in is
+still used. Its events are translated by `from_codex` into the shape the other two share.
 """
 
 from __future__ import annotations
@@ -116,6 +119,12 @@ print("ADM-MODELS " + json.dumps({"provider": m.get("provider") or "", "model": 
                      "models": [x if isinstance(x, str) else (x.get("id") or x.get("name") or "") for x in (p.get("models") or [])]}
                     for p in provs]}))
 '''
+
+
+# the owner's own default model (line 1, may be empty: only a top-level key, so nothing after the first table), then the catalog
+CODEX_MODELS_SH = ("command -v codex >/dev/null || exit 9; "
+                   "echo \"$(sed '/^\\[/,$d' \"${CODEX_HOME:-$HOME/.codex}/config.toml\" 2>/dev/null | grep -m1 -E '^model *=')\"; "
+                   "cd /tmp && timeout 50 codex debug models 2>/dev/null")
 
 
 def claude_model_key(name: str):
@@ -264,7 +273,7 @@ class SshRunner:
 
     # -- checks -----------------------------------------------------------------------------------
     async def test(self, m: Machine) -> str:
-        binary = "claude" if m.kind == "claude" else "hermes"
+        binary = m.kind
         code, out, _err = await self.sh(m, f"{PATHS}; command -v {binary} >/dev/null || exit 9; "
                                           f"{binary} --version 2>&1 | head -1; command -v curl >/dev/null || echo NO_CURL")
         if code == 9:
@@ -298,6 +307,18 @@ class SshRunner:
                     names.add(line)
             models = ["opus", "sonnet", "haiku"] + sorted(names, key=claude_model_key)
             return {"models": models, "providers": [], "agent_default": default}
+        if m.kind == "codex":
+            code, out, err = await self.sh(m, f"{PATHS}; {CODEX_MODELS_SH}", timeout=60)
+            if code == 9:
+                raise SshError(f"`codex` is not installed for {m.username} on {m.name}")
+            default, _, catalog = out.partition("\n")
+            try:
+                found = [x for x in json.loads(catalog)["models"] if x.get("visibility", "list") == "list"]
+                models = [str(x["slug"]) for x in found]
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                raise SshError(f"could not read Codex' model list on {m.name}") from e
+            hit = re.match(r"""^model\s*=\s*["']([^"']+)["']""", default)
+            return {"models": models, "providers": [], "agent_default": hit.group(1) if hit else ""}
         line = "exec(" + repr(HERMES_MODELS_PY) + ")\n"
         code, out, err = await self.sh(m, f"{PATHS}; cd /tmp && timeout 150 hermes --run-module code 2>/dev/null",
                                        input=line, timeout=180)
@@ -373,6 +394,20 @@ class SshRunner:
                 args += ["--permission-mode", m.permission_mode]
             args += (["--session-id", rt["session"]] if n == 1 else ["--resume", rt["session"]])
             env = ""
+        elif m.kind == "codex":
+            if n == 1:
+                await self._write(m, f"{a}/token", token)
+            args = ["codex", "exec", *(["resume", rt["session"]] if n > 1 and rt.get("session") else []),
+                    "--json", "--ignore-user-config", "--skip-git-repo-check",
+                    "-c", 'approval_policy="never"', "-c", f'sandbox_mode="{m.codex_sandbox}"',
+                    "-c", "sandbox_workspace_write.network_access=true",
+                    "-c", f'mcp_servers.adm.url="{base}/mcp"', "-c", 'mcp_servers.adm.bearer_token_env_var="KOPYO_JOB_TOKEN"',
+                    "-c", 'mcp_servers.adm.default_tools_approval_mode="approve"']
+            if model or m.agent_default:          # the owner's config is not read, so their default has to be named
+                args += ["-m", model or m.agent_default]
+            args += ["-"]
+            rt["said"] = ""
+            env = "KOPYO_JOB_TOKEN=$(cat .adm/token); export KOPYO_JOB_TOKEN"
         else:
             home = f"{a}/hermes-home"
             if n == 1:
@@ -388,7 +423,7 @@ class SshRunner:
             if n > 1 and rt.get("session"):
                 args += ["--resume", rt["session"]]
             env = f"HERMES_HOME={q(home)}; export HERMES_HOME; "
-        stdin = f" < .adm/prompt-{n}.txt" if m.kind == "claude" else " < /dev/null"
+        stdin = f" < .adm/prompt-{n}.txt" if m.kind != "hermes" else " < /dev/null"
         script = (f"#!/bin/sh\n{PATHS}\ncd {q(d)} || exit 1\necho $$ > .adm/pid-{n}\n{env}\n"
                   f"{' '.join(q(x) for x in args)}{stdin} > .adm/out-{n}.jsonl 2> .adm/err-{n}.log\n"
                   f"echo $? > .adm/exit-{n}\n")
@@ -412,7 +447,7 @@ class SshRunner:
             raise SshError(f"could not start the agent on {m.name}: {err.strip()[:200] or 'no pid'}")
         rt.update(turn=n, pid=int(pid), offset=0, started=time.time())
         rt.setdefault("screen", [])
-        rt["screen"] = (rt["screen"] + [(f"── turn {n} ({'Claude Code' if m.kind == 'claude' else 'Hermes'}"
+        rt["screen"] = (rt["screen"] + [(f"── turn {n} ({m.agent}"
                                         f"{', ' + model if model else ''}) ──")])[-SCREEN_LINES:]
         log.info("job %s: turn %d started on %s (pid %s)", rid, n, m.name, pid)
         return rt
@@ -455,6 +490,8 @@ class SshRunner:
         lines = list(rt.get("screen") or [])
         for line in complete.splitlines():
             ev = _json(line)
+            if ev is not None and m.kind == "codex":
+                ev = from_codex(ev, rt)
             if ev is None:
                 continue
             lines.extend(render(ev))
@@ -526,6 +563,36 @@ def _int(s: str) -> int:
 def _clip(s: str, n: int = 300) -> str:
     s = " ".join(str(s).split())
     return s if len(s) <= n else s[:n] + "…"
+
+
+def from_codex(ev: dict, rt: dict) -> dict | None:
+    """One `codex exec --json` event in the shape poll() and render() know. The end of a turn does not repeat the
+    answer, so the last thing it said is kept in rt["said"] (a turn is read in several polls)."""
+    t = ev.get("type")
+    item = ev.get("item") if isinstance(ev.get("item"), dict) else {}
+    what = item.get("type")
+    if t == "thread.started":
+        return {"type": "system", "subtype": "init", "session_id": ev.get("thread_id")}
+    if t == "turn.completed":
+        return {"type": "result", "text": rt.get("said", "")}
+    if t in ("turn.failed", "error"):
+        err = ev.get("error") if isinstance(ev.get("error"), dict) else ev
+        msg = str(err.get("message") or "the turn failed")
+        # "error" alone can be a lost connection that Codex retries: shown, but only turn.failed (or its exit) ends the turn
+        return {"type": "result", "error": msg, "exit_code": 1} if t == "turn.failed" else {"type": "text", "text": f"✗ {msg}"}
+    if t == "item.completed" and what == "agent_message":
+        rt["said"] = str(item.get("text") or "")[:8000]
+        return {"type": "text", "text": rt["said"]}
+    if t == "item.started" and what == "command_execution":
+        return {"type": "tool_use", "name": "shell", "preview": item.get("command")}
+    if t == "item.started" and what == "mcp_tool_call":
+        return {"type": "tool_use", "name": f"{item.get('server')}.{item.get('tool')}",
+                "args": json.dumps(item.get("arguments") or {}, ensure_ascii=False)}
+    if t == "item.completed" and what == "web_search":
+        return {"type": "tool_use", "name": "web_search", "preview": item.get("query")}
+    if t == "item.completed" and what in ("command_execution", "mcp_tool_call") and (item.get("status") == "failed" or item.get("error")):
+        return {"type": "tool_result", "name": "shell" if what == "command_execution" else item.get("tool"), "is_error": True}
+    return None
 
 
 def render(ev: dict) -> list[str]:

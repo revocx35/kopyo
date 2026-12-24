@@ -188,7 +188,7 @@ class Jobs:
             await self._requeue(j, problem)
             return
         token = security.new_token("adj_")
-        model = j["model"] or (m.default_model if m else "")
+        model = j["model"] or (m.default_model if m else cfg.agent.telerouter_model)
         if not db.move(j["id"], ("queued",), state="starting", token_hash=security.token_hash(token), message="", stage="starting",
                   error="", started=time.time(), attempts=j["attempts"] + 1, nudges=0, session_turns=0,
                   session_id="", session_name="", runtime="{}"):
@@ -245,7 +245,7 @@ class Jobs:
         db.event(j["id"], "system", f"agent started on {m.name} over SSH (folder {rt['dir']})")
         # a fast agent may already have finished the job, or the owner cancelled it, while the turn was being started
         db.move(j["id"], ("starting",), state="working", stage="searching", session_name=f"{m.name} pid {rt['pid']}",
-                  message=f"{'Claude Code' if m.kind == 'claude' else 'Hermes'} on {m.name}")
+                  message=f"{m.agent} on {m.name}")
 
     def _save_turn(self, rid: str, rt: dict) -> None:
         """Store a just-started turn's runtime without losing what arrived meanwhile: the agent runs from the
@@ -380,7 +380,7 @@ class Jobs:
             return " · ".join(x for x in ("telerouter", j["session_name"] and f"tmux {j['session_name']}", j["model"]) if x)
         m = self.machine(j["runner"])
         model = j["model"] or self.st.db.runtime(j["id"]).get("model") or (m.default_model if m else "")
-        kind = ("Hermes" if m.kind == "hermes" else "Claude Code") if m else "?"
+        kind = m.agent if m else "?"
         return " · ".join(x for x in ((m.name if m else "removed machine"), f"{kind} over SSH", model) if x)
 
     def screen(self, j: dict) -> str | None:

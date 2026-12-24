@@ -250,3 +250,63 @@ async def test_a_taken_tunnel_port_is_an_ssh_error(tmp_path, monkeypatch):
     with pytest.raises(sshrun.SshError, match="47910 on box is already in use"):
         await r._conn(m).get(m)
     assert fc.closed
+
+
+CODEX = [{"type": "thread.started", "thread_id": "01a2-x"}, {"type": "turn.started"},
+         {"type": "item.completed", "item": {"type": "agent_message", "text": "Looking."}},
+         {"type": "item.started", "item": {"type": "mcp_tool_call", "server": "adm", "tool": "list_library", "arguments": {"path": ""}}},
+         {"type": "item.started", "item": {"type": "command_execution", "command": "curl x"}},
+         {"type": "item.completed", "item": {"type": "command_execution", "status": "failed", "exit_code": 1}},
+         {"type": "error", "message": "Reconnecting"},
+         {"type": "item.completed", "item": {"type": "agent_message", "text": "Imported."}}, {"type": "turn.completed", "usage": {}}]
+
+
+async def test_codex_turns(tmp_path):
+    r = sshrun.SshRunner(str(tmp_path), 1)
+    m = Machine(name="x", host="h", username="root", kind="codex", agent_default="gpt-own")
+    written, output = {}, []
+
+    async def job_dir(mm, rid):
+        return "/root/kopyo-jobs/r_0123456789"
+
+    async def sh(mm, cmd, input=None, timeout=30):
+        if cmd.startswith("umask 077; cat >"):
+            written[cmd.split("> ")[1].split(".tmp")[0].strip("'").split("/")[-1]] = input
+        if "wc -c" in cmd:
+            data = output.pop(0)
+            return 0, f"ALIVE\n-\n{len(data)}\n{data}", ""
+        return 0, "4242\n" if "setsid -f" in cmd else "", ""
+    r.sh, r.job_dir = sh, job_dir
+    rt = await r.start_turn(m, "r_0123456789", {}, "find it", "adj_secret", "")
+    run = written["run-1.sh"]
+    assert "codex exec --json --ignore-user-config" in run and "-m gpt-own" in run and "< .adm/prompt-1.txt" in run
+    assert 'sandbox_mode="workspace-write"' in run and "adj_secret" not in run and written["token"] == "adj_secret"
+
+    lines = [json.dumps(x) + "\n" for x in CODEX]
+    output += ["".join(lines[:8]), lines[8]]                    # the end arrives in a later poll than the answer
+    rt, result = await r.poll(m, rt)
+    assert result is None and rt["session"] == "01a2-x"
+    rt, result = await r.poll(m, rt)
+    assert result == {"text": "Imported.", "session": "01a2-x", "error": "", "exit": 0}
+    screen = "\n".join(rt["screen"])
+    assert "turn 1 (Codex)" in screen and "→ adm.list_library" in screen and "→ shell curl x" in screen and "✗ Reconnecting" in screen
+
+    rt = await r.start_turn(m, "r_0123456789", rt, "go on", "", "gpt-6-sol")
+    assert "codex exec resume 01a2-x --json" in written["run-2.sh"] and "-m gpt-6-sol" in written["run-2.sh"]
+    output.append(json.dumps({"type": "turn.failed", "error": {"message": "usage limit"}}) + "\n")
+    rt, result = await r.poll(m, rt)
+    assert result["error"] == "usage limit" and result["text"] == "" and result["exit"] == 1
+
+
+async def test_codex_models(tmp_path):
+    r = sshrun.SshRunner(str(tmp_path), 1)
+    m = Machine(name="x", host="h", username="root", kind="codex")
+    answer = ['model = "gpt-a"\n{"models":[{"slug":"gpt-a","visibility":"list"},{"slug":"gpt-hidden","visibility":"hide"}]}']
+
+    async def sh(mm, cmd, input=None, timeout=30):
+        return 0, answer[0], ""
+    r.sh = sh
+    assert await r.models(m) == {"models": ["gpt-a"], "providers": [], "agent_default": "gpt-a"}
+    answer[0] = "\nnot json"
+    with pytest.raises(sshrun.SshError, match="model list"):
+        await r.models(m)

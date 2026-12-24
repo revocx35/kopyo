@@ -337,6 +337,36 @@ def test_without_radarr_adm_does_it_all(rig, admin, member, clip):
     assert r.status_code == 409 and "Ask an admin" in r.text
 
 
+def test_admin_chooses_agent_and_model(rig, admin):
+    r = rig.ask()
+    rig.turn()
+    give = lambda **b: admin.post(f"/api/admin/requests/{r['id']}/adm", json=b)
+    assert give(runner="nope").status_code == 422 and give(model="a b; rm").status_code == 422
+    assert admin.put("/api/admin/adm", json={"agent": {"telerouter_model": "sonnet"}}).status_code == 200
+    box = {"name": "box", "host": "10.0.0.9", "username": "adm", "host_key": "ssh-ed25519 " + "A" * 68}
+    admin.post("/api/admin/adm/machines", json=box | {"kind": "codex", "default_model": "gpt-6-sol"})
+    view = admin.post("/api/admin/adm/machines", json=box | {"kind": "hermes", "host_key": ""}).json()
+    assert [m["tunnel_port"] for m in view["machines"]] == [47910, 47911]              # one host, two agents
+    tele, codex, hermes = view["runners"]
+    assert (tele["agent"], tele["default_model"], tele["problem"]) == ("Claude Code", "sonnet", "")
+    assert (codex["agent"], codex["default_model"], codex["problem"]) == ("Codex", "gpt-6-sol", "")
+    assert hermes["agent"] == "Hermes" and "host key" in hermes["problem"]
+    refused = give(runner=hermes["id"])
+    assert refused.status_code == 409 and "host key" in refused.text and rig.get(r["id"])["state"] != "adm"
+    assert give(runner=codex["id"], model="gpt-6-luna").json()["state"] == "adm"
+    job = rig.acq.adm.db.request(rig.get(r["id"])["jobs"][0])
+    assert (job["runner"], job["model"]) == (codex["id"], "gpt-6-luna")
+
+
+def test_default_model_for_telerouter(rig, admin):
+    admin.put("/api/admin/adm", json={"agent": {"telerouter_model": "sonnet"}})
+    r = rig.ask()
+    rig.turn()
+    assert admin.post(f"/api/admin/requests/{r['id']}/adm").json()["state"] == "adm"
+    rig.work()
+    assert rig.tele.created[0]["model"] == "sonnet"
+
+
 def test_connection_tests(rig, admin, world):
     t = lambda w: admin.post(f"/api/admin/test/{w}").json()
     assert t("radarr") == {"ok": True, "message": "Connected, version 6.0", "version": "6.0", "profiles": [{"id": 4, "name": "HD-1080p"}], "roots": ["/data/movies"]}

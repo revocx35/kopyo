@@ -23,6 +23,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .adm.api import Adm
+from .adm.config import MODEL_RE
 from .adm.library import LibraryError, clean_rel
 from .adm.store import ACTIVE as JOB_ACTIVE
 from .arr import Arr, Qbittorrent, Status
@@ -305,13 +306,14 @@ class Acquire:
         return lib.path, str(clean_rel(have[len(lib.path) + 1:] if have and os.path.splitext(have)[1].lower() not in (".mkv", ".mp4") else
                                        f"{name} ({r['year']})" if r["year"] else name))
 
-    async def _hand(self, r: dict, d: dict, st: Status, why: str, hashes: list[str] | None = None, force: bool = False) -> bool:
+    async def _hand(self, r: dict, d: dict, st: Status, why: str, hashes: list[str] | None = None, force: bool = False,
+                    runner: str = "", model: str = "") -> bool:
         """Give the request to ADM. False (with d['blocked'] saying why) when that is not possible now."""
         h, arr = self.ctx.cfg.handoff, self.arrs[r["kind"]]
         d["blocked"] = ""
         if not force and (not h.enabled or d.get("adm_next", 0) > time.time()):
             return False
-        problem = self.adm.problem()
+        problem = self.adm.problem(runner)
         try:
             library, folder = self._target(r, st.folder)
         except LibraryError as e:
@@ -336,7 +338,7 @@ class Acquire:
             except RemoteError as e:
                 log.info("request %d: %s", r["id"], e)
         d["adm"] = self.adm.new_job(r["kind"], r["title"], r["year"], details,
-                                    f"IMDb {r['imdb']}." + (f" The normal way ({arr.name} and qBittorrent) did not work: {why}. Find another source." if why else ""), library, folder)
+                                    f"IMDb {r['imdb']}." + (f" The normal way ({arr.name} and qBittorrent) did not work: {why}. Find another source." if why else ""), library, folder, runner, model)
         d["adm_jobs"] = [*d.get("adm_jobs", []), d["adm"]][-10:]
         d["hashes"] = hashes
         for k in ("slow_since", "empty_since", "stuck_since"):
@@ -490,7 +492,7 @@ class Acquire:
                     note = f"{e}; look there too" if e.code != 404 else ""
             self.end(r, d, "cancelled", note)
 
-    async def to_adm(self, r: dict) -> None:
+    async def to_adm(self, r: dict, runner: str = "", model: str = "") -> None:
         async with self.lock(r["id"]):
             r = self.ctx.db.one("SELECT * FROM requests WHERE id=?", (r["id"],)) or r
             d = loads(r["data"], {})
@@ -501,7 +503,7 @@ class Acquire:
             except RemoteError as e:
                 raise HTTPException(502, shown(str(e), True)) from e
             hashes = list(dict.fromkeys(q["hash"] for q in st.queue if q["hash"] and q["unit"] in st.missing))
-            if not await self._hand(r, d, st, "an admin asked for it", hashes, force=True):
+            if not await self._hand(r, d, st, "an admin asked for it", hashes, force=True, runner=runner, model=model):
                 raise HTTPException(409, shown(d["blocked"], True))
 
     async def give_back(self, r: dict) -> None:
@@ -541,6 +543,12 @@ def _span(s: float) -> str:
 class New(BaseModel):
     key: str = Field(pattern=IMDB.pattern)
     seasons: list[int] | None = Field(default=None, max_length=200)
+
+
+class Give(BaseModel):
+    """Which agent and model an admin wants for this one; empty = what the settings say."""
+    runner: str = Field(default="", max_length=16)
+    model: str = Field(default="", pattern=MODEL_RE.pattern)
 
 
 def register(app: FastAPI, ctx: Ctx, acq: Acquire) -> None:
@@ -622,8 +630,11 @@ def register(app: FastAPI, ctx: Ctx, acq: Acquire) -> None:
         return acq.view(made, request.state.user)
 
     @app.post("/api/admin/requests/{rid}/adm")
-    async def to_adm(rid: int, request: Request):
-        await acq.to_adm(find(rid, request))
+    async def to_adm(rid: int, request: Request, body: Give | None = None):
+        body = body or Give()
+        if body.runner and body.runner not in {x["id"] for x in acq.adm.runners()}:
+            raise HTTPException(422, "That agent is not set up.")
+        await acq.to_adm(find(rid, request), body.runner, body.model)
         return acq.view(find(rid, request), request.state.user)
 
     @app.post("/api/admin/requests/{rid}/back")

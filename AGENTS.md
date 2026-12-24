@@ -18,7 +18,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 3        # 174 tests, about 22 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 3        # 178 tests, about 22 s, needs ffmpeg and ffprobe
 .venv/bin/ruff check kopyo tests
 KOPYO_DATA_DIR=./dev KOPYO_MEDIA_ROOTS=/path/to/media .venv/bin/python -m kopyo      # https://127.0.0.1:8460
 docker compose up -d --build
@@ -39,7 +39,7 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - Rely on hiding the Admin tab: the server checks the role.
 - Overwrite or delete a file in a media folder without `files.py`; other programs write there too.
 - Turn off certificate checks, or put secrets in URLs, logs, notes or API answers (`config.redact`).
-- Edit the owner's own Hermes or Claude Code configuration on agent machines.
+- Edit the owner's own Hermes, Claude Code or Codex configuration on agent machines.
 - Commit `design/art/` (third-party artwork), `.env` or `data/`.
 - Scrape the TMDB website (it answers 403). Metadata comes from Cinemeta, and from Radarr and Sonarr when it has none (`Meta.spare`).
 
@@ -50,4 +50,5 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - `hls.min.js` is the *light* build: no alternative audio or subtitle tracks, the server handles those.
 - `kopyo/security.py` and `kopyo/adm/` have siblings in the owner's ADM and telerouter projects: a security fix here probably belongs there too.
 - Kopyo's own certificate is re-issued when its names or addresses change. Browsers that accepted it by hand ask again; installing `/ca.pem` avoids that.
+- Several agents on one host are several machine entries, each with its own tunnel port (picked when none is given).
 - There is no mobile app. The page itself must work at phone width.

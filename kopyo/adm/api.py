@@ -20,7 +20,7 @@ from .. import security
 from ..config import merge_secrets, redact
 from ..ctx import Ctx, validate
 from ..net import RemoteError
-from .config import MODEL_RE, AgentSettings, Machine, Telerouter
+from .config import AGENTS, MODEL_RE, AgentSettings, Machine, Telerouter
 from .jobs import Jobs, gone
 from .mcp import McpServer
 from .remote import TelerouterClient
@@ -104,24 +104,39 @@ class Adm:
         await self.mcp.stop()
         self.db.close()
 
-    def problem(self) -> str:
-        """Why ADM can't take a job right now; '' = ready."""
+    def problem(self, runner: str = "") -> str:
+        """Why ADM (or this one of its agents) can't take a job right now; '' = ready."""
         c = self.ctx.cfg.adm
-        if c.agent.default_runner == "telerouter":
+        runner = runner or c.agent.default_runner
+        if runner == "telerouter":
             if not (c.telerouter.url and c.telerouter.token):
                 return "no agent is set up yet"
             return "" if c.agent.adm_url else "Kopyo's address for agents is not set"
-        m = next((m for m in c.machines if m.id == c.agent.default_runner), None)
+        m = next((m for m in c.machines if m.id == runner), None)
         if not m:
             return "no agent is set up yet"
         return f"{m.name} is turned off" if not m.enabled else "" if m.host_key else f"{m.name}: its host key is not confirmed"
 
-    def new_job(self, kind: str, title: str, year: int | None, details: str, notes: str, library: str, folder: str) -> str:
-        c = self.ctx.cfg.adm
+    def new_job(self, kind: str, title: str, year: int | None, details: str, notes: str, library: str, folder: str,
+                runner: str = "", model: str = "") -> str:
+        """runner and model: an admin's choice for this job; empty = the settings, read when the job starts."""
         j = self.db.new_request("shows" if kind == "show" else "movies", title, str(year or ""), details, notes, library, folder,
-                                runner=c.agent.default_runner)
+                                runner=runner or self.ctx.cfg.adm.agent.default_runner, model=model)
         self.jobs.wake()
         return j["id"]
+
+    def runners(self) -> list[dict]:
+        """What an admin can choose from when giving a request to ADM."""
+        c = self.ctx.cfg.adm
+        out = []
+        if c.telerouter.url and c.telerouter.token:
+            # telerouter hands Kopyo's tools only to Claude Code sessions
+            out.append({"id": "telerouter", "name": "telerouter", "agent": AGENTS["claude"], "default_model": c.agent.telerouter_model,
+                        "models": c.agent.telerouter_models or ["opus", "sonnet", "haiku"], "problem": self.problem("telerouter")})
+        for m in c.machines:
+            out.append({"id": m.id, "name": m.name, "agent": m.agent, "default_model": m.default_model or m.agent_default,
+                        "models": list(dict.fromkeys([*m.models, *m.available_models])), "problem": self.problem(m.id)})
+        return out
 
     async def cancel(self, job_id: str) -> None:
         await self.jobs.finish(job_id, "cancelled")
@@ -249,7 +264,7 @@ def register(app: FastAPI, ctx: Ctx, adm: Adm) -> None:
     def view(request: Request) -> dict:
         c = ctx.cfg.adm
         return {"telerouter": redact(c.telerouter), "agent": c.agent.model_dump(), "machines": [info(m) for m in c.machines],
-                "public_key": ssh.keys.public, "problem": adm.problem(), "suggested_url": f"https://{request.headers.get('host', '')}"}
+                "runners": adm.runners(), "public_key": ssh.keys.public, "problem": adm.problem(), "suggested_url": f"https://{request.headers.get('host', '')}"}
 
     def find(mid: str) -> Machine:
         m = next((m for m in ctx.cfg.adm.machines if m.id == mid), None)
@@ -308,6 +323,9 @@ def register(app: FastAPI, ctx: Ctx, adm: Adm) -> None:
     @app.post("/api/admin/adm/machines")
     async def add_machine(body: dict, request: Request):
         body.pop("id", None)
+        if not body.get("tunnel_port"):             # several agents can live on one host, each with its own port
+            used = {o.tunnel_port for o in ctx.cfg.adm.machines if o.host == body.get("host")}
+            body["tunnel_port"] = next(p for p in range(47910, 47999) if p not in used)
         m = validate(Machine, body)
         check(m)
         if len(ctx.cfg.adm.machines) >= 20:
