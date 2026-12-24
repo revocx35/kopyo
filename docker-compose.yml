@@ -1,0 +1,27 @@
+# Copy .env.example to .env, set KOPYO_MEDIA_HOST, then:
+#   mkdir -p data && sudo chown 1000:1000 data && sudo chmod 700 data && docker compose up -d
+services:
+  kopyo:
+    container_name: kopyo
+    hostname: kopyo
+    image: kopyo:${KOPYO_VERSION:-local}
+    build: .
+    restart: unless-stopped
+    stop_grace_period: 30s                             # lets a copy into the library stop cleanly
+    env_file: .env
+    # must be able to write to the media folders: ADM files its finds there (and subtitles, if you choose that)
+    user: "${KOPYO_UID:-1000}:${KOPYO_GID:-1000}"
+    ports:
+      - "${KOPYO_HTTPS_PORT:-8460}:${KOPYO_HTTPS_PORT:-8460}"
+    volumes:
+      - ./data:/data                                   # settings, database, images, converted video in progress
+      - ${KOPYO_MEDIA_HOST:?set KOPYO_MEDIA_HOST in .env}:/media
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${KOPYO_MEMORY:-4g}
+    pids_limit: 1024

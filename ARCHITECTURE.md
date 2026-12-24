@@ -1,0 +1,60 @@
+# Kopyo architecture
+
+One Python process (FastAPI under uvicorn) with SQLite, ffmpeg as child processes, and a page of plain JavaScript modules. Two listeners: HTTPS on 8460 for people, and plain HTTP on 127.0.0.1:8461 that only ADM's agents reach, through SSH tunnels Kopyo opens itself.
+
+```
+browser ── HTTPS ──> guard ──> library, playback, subtitles, requests, admin
+                                  │            │                    │
+                       media folders       ffmpeg (GPU)      Radarr / Sonarr / qBittorrent
+                                  ▲                                 │ too slow, or nothing found
+                                  └── ADM <── MCP + uploads ── AI agent on another machine
+outside: Cinemeta (metadata, artwork), OpenSubtitles through Stremio (subtitles)
+```
+
+## Data
+Everything is in `/data`: `config.json` (settings and service keys, 0600), `kopyo.db` (users, sessions, library, progress, requests, subtitle jobs), `adm.db` (agent jobs, uploads, imports), `tls/`, `ssh/`, `subtitles/`, `cache/` (artwork, extracted subtitles, video being converted), `staging/` (agents' uploads). Statements are short and run on the event loop; long reads run in a thread.
+
+## Library
+A scan every 30 minutes, and after changes, lists the folders, reads names (`names.py`) and file contents (`ffprobe`), and matches titles against Cinemeta by name and year. Radarr's and Sonarr's own folder list settles doubts, and an admin can correct a match. Files that disappear are hidden at once and forgotten after 14 days; a whole library that is not mounted changes nothing. Progress belongs to title, season and episode, so a better copy keeps it.
+
+## Playback
+`transcode.plan` picks the cheapest way the browser can play: the file itself (with ranges), the same video repackaged as HLS, or converted video. Conversion uses VAAPI or NVENC, tested at start with a real encode, and falls back to the processor when one file fails. HDR is tone-mapped for SDR screens.
+
+A session belongs to one player. Its ffmpeg is paused when far enough ahead, watched segments are deleted, and it ends 75 seconds after the last sign of life. Seeking outside the buffer starts a new *generation* at that place, so the page's clock is `offset + currentTime`. A newer seek makes an older one answer 409. Progress saves carry the time they were taken, so a delayed one cannot undo a newer one or a mark set by hand.
+
+**Intros and credits** come from chapter names, else from comparing sound: chromaprint fingerprints of the episodes of a season, where the longest stretch two episodes share near the start is the theme song. In longer seasons several pairs must agree.
+
+**Subtitles** come from files next to the video, text tracks inside it, and downloads. The page only gets plain cues as JSON.
+
+## Getting subtitles
+A job exists for every file and chosen language that is missing, and for what people ask for (one episode, a season, the whole show). Candidates are ranked by release, checked (right episode, whole length, talk in every part of a combined episode), and aligned with a text track in the video when there is one: shifted, or stretched for another frame rate. Nothing found: another try after 2, 4, 8 … at most 30 days. An outage stops the queue for ten minutes. Files saved next to the video are never written over somebody else's.
+
+## Requests
+```
+new -> searching -> downloading -> importing -> done
+              \          | too slow / nothing found / cannot be imported
+               \-----> adm -> importing -> done
+                          \-> found nothing better: back to searching / downloading
+```
+One loop (`acquire.py`, every 15 s) moves each open request. Radarr and Sonarr stay in charge of what belongs in the library: ADM puts its files into the folder they chose and they are told to look again. Without them ADM works alone. The state before the first change (monitoring, seasons, episodes, downloads already there) is saved with the request, so cancelling restores exactly that and removes only what the request started. While ADM works the slow download keeps running or is paused, as set; a paused one is resumed even when qBittorrent was away at the time.
+
+## ADM
+A job starts an agent (Claude Code or Hermes) on another machine, through telerouter or directly over SSH. It gets a task text and a token for Kopyo's MCP server: look at the title's folder, start an upload, import, finish or give up. Uploads can be resumed. A file is checked to be a playable video before it is placed. Long copies go on in the background while the agent asks again; a shutdown stops them cleanly, and an import cut off by a crash is recognised when the agent repeats it. A half-written file is removed only when it is the very one Kopyo noted down as its own. A stopped agent is reminded, then the job fails and the request goes back to the normal way.
+
+## The page
+Hash routes, one screen at a time, elements built by `h()` from text only. `ui.js` holds the backdrop ("room"), whose dark tone colours the page. A screen gets a `view` object whose timers, clean-ups and backdrop calls do nothing once it was left.
+
+## Threat model
+Kopyo may face the internet. Protected: accounts, service keys, the media folders, the machines agents run on.
+
+- **First account.** There is no setup code by choice. Until the first account exists, only private addresses may create it, and not through an unlisted proxy. Whoever is on the home network first becomes admin.
+- **Sign-in.** argon2id, the same time for unknown users, growing lockout per address, per account and overall, optional TOTP whose codes work once. Sessions are random, stored as hashes, end after idle and absolute limits, and are deleted at sign-out, password change or when a user is disabled.
+- **Requests from browsers.** `__Host-` cookie (Secure, HttpOnly, SameSite), CSRF token on every change, cross-site requests refused, strict CSP without inline code or outside hosts, HSTS, no framing, no caching of private answers, 256 KB body limit.
+- **Members** can watch, request, cancel their own requests, fetch subtitles and replace fetched ones for everybody. They see that a title is on its way and how far, whoever asked for it. They cannot see settings, who asked for or watches what, agent texts, file paths or service errors in full.
+- **Outbound.** Certificates are always checked. Plain HTTP only to addresses on the local network that the admin enters. Redirects only to listed hosts, answers limited in size, also after unpacking. A saved key is dropped when its address changes. Browsers never talk to metadata or subtitle services.
+- **Files.** Libraries must lie below `KOPYO_MEDIA_ROOTS`. What is played, read or written is checked on the opened file or folder itself (`files.open_inside`), so a link put there later leads nowhere. ffmpeg and ffprobe get that open file, may use only the `file` protocol, and only real video containers: no playlists, scripts or pictures.
+- **Agents are not trusted with the server.** A job token reaches one title, one library folder, one job, and dies with it. No overwriting, no deleting, no hidden files, only media types. Text from agents is shown as text, marked as theirs.
+- **Agents are trusted with their own machine.** They read web pages while they can run commands there, and Hermes runs with `--yolo` (nobody could answer its questions). A malicious page could mislead one. Give them a user of their own with nothing valuable. Kopyo pins the machine's SSH host key.
+- **Container.** Runs as an ordinary user, read-only, no capabilities, no new privileges, memory and process limits, one port.
+
+Accepted: the certificate is self-signed unless one is supplied; service keys lie unencrypted in `config.json` (0600), because the server needs them unattended; an admin can do anything Kopyo can.

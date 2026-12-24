@@ -1,0 +1,7 @@
+# Intel and AMD graphics. Switched on by COMPOSE_FILE in .env.
+services:
+  kopyo:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${KOPYO_RENDER_GID:?stat -c %g /dev/dri/renderD128}"

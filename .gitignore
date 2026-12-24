@@ -1,0 +1,10 @@
+# Third-party artwork: fetched locally with design/fetch-art.py, never committed
+design/art/
+.env
+*.log
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+/data/
+/dev/

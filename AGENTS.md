@@ -1,0 +1,53 @@
+# Kopyo: notes for agents
+
+One streaming app: plays a local library, sends requests to Radarr/Sonarr (separate services), watches qBittorrent, and has **ADM** (an AI-agent download manager) built in. Python (FastAPI, SQLite) and a plain-JavaScript page. Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing how parts work together.
+
+**Status:** in use on the owner's server since December 2026 (where: shared notes, not here). There are no database migrations yet: the next schema change needs one, a fresh `data/` is no longer an option.
+
+## Layout
+- `kopyo/web.py`: app assembly, the guard (sessions, CSRF, admin role, headers), static files. `accounts.py`, `security.py`: sign-in.
+- `config.py` (settings from the UI, `data/config.json`), `settings.py` (`KOPYO_*` environment), `db.py` (schema), `ctx.py` (what every part shares).
+- `library.py`, `names.py`, `probe.py`, `meta.py`: scanning, identifying, progress, artwork. `files.py`: changing files in folders others write to.
+- `playback.py`, `transcode.py`: sessions and ffmpeg. `markers.py`: intros and credits. `subs.py`: showing subtitles. `subfetch.py`: getting them.
+- `acquire.py` (requests, the state machine), `arr.py` (Radarr, Sonarr, qBittorrent clients).
+- `kopyo/adm/`: the built-in ADM, taken from the stand-alone ADM project. `jobs.py` job loop, `mcp.py` the agents' tools, `api.py` agent endpoints and admin settings, `sshrun.py` agents over SSH, `remote.py` telerouter, `library.py` placing files.
+- `kopyo/static/`: the page. `ui.js` helpers, `app.js` router and sign-in, `browse.js`, `player.js`, `admin.js`. No build step.
+- `tests/`: `fakes.py` (outside world), `services.py` (fake Radarr/Sonarr/qBittorrent/telerouter), one file per area.
+- `design/`: the four mockups the owner chose from. Kopyo is built from `2-spotlight.html`; the folder is history.
+
+## Commands
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest -q -n 3        # 168 tests, about 22 s, needs ffmpeg and ffprobe
+.venv/bin/ruff check kopyo tests
+KOPYO_DATA_DIR=./dev KOPYO_MEDIA_ROOTS=/path/to/media .venv/bin/python -m kopyo      # https://127.0.0.1:8460
+docker compose up -d --build
+```
+On the dev host, run docker builds and headless browsers through `/usr/local/bin/heavy`, one at a time.
+
+## Conventions
+- Lines up to about 130 characters (not enforced), comments say why. Interface text is plain English, no jargon, no dashes between clauses.
+- New routes are private by default; only `web.PUBLIC` is open. Everything for admins lives under `/api/admin/`: the guard checks the role there, so nothing else has to.
+- Media folders may hang (network shares): touch them only through `ctx.fs()` / `ctx.stream()`.
+- Outbound calls go through `net.py`: certificates checked, size limits, host allow-list.
+- Text that comes from agents or services goes through `net.quote()`; members get it stripped by `net.shown()`.
+- In the page: `h()` for every element (text only, never HTML), styles through CSS classes or the `style` property (the CSP forbids inline ones). In a screen use `view.every`, `view.end`, `view.enter` and `view.name`, never the global versions: a screen can still be loading when it is already left.
+- Update this file, ARCHITECTURE.md and the test count together with the change.
+
+## Never do
+- Add pairing or setup codes. The first user creates the admin account, the admin creates the rest.
+- Rely on hiding the Admin tab: the server checks the role.
+- Overwrite or delete a file in a media folder without `files.py`; other programs write there too.
+- Turn off certificate checks, or put secrets in URLs, logs, notes or API answers (`config.redact`).
+- Edit the owner's own Hermes or Claude Code configuration on agent machines.
+- Commit `design/art/` (third-party artwork), `.env` or `data/`.
+- Scrape the TMDB website (it answers 403). Metadata comes from Cinemeta.
+
+## Gotchas
+- The player's clock is `offset + video.currentTime`: the server starts a new stream at each far seek.
+- Cinemeta answers `/meta/movie/<id of a show>` with an invented film: the kind must match.
+- Titles without a match have keys like `l12` and no artwork.
+- `hls.min.js` is the *light* build: no alternative audio or subtitle tracks, the server handles those.
+- `kopyo/security.py` and `kopyo/adm/` have siblings in the owner's ADM and telerouter projects: a security fix here probably belongs there too.
+- Kopyo's own certificate is re-issued when its names or addresses change. Browsers that accepted it by hand ask again; installing `/ca.pem` avoids that.
+- There is no mobile app. The page itself must work at phone width.

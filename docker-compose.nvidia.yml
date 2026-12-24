@@ -1,0 +1,12 @@
+# NVIDIA graphics, with the NVIDIA container toolkit on the host. Switched on by COMPOSE_FILE in .env.
+services:
+  kopyo:
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

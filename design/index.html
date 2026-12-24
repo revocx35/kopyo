@@ -1,0 +1,21 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Kopyo designs</title><link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel=stylesheet>
+<style>*{box-sizing:border-box;min-width:0}html,body{height:100%}body{margin:0;background:#d9d9d6;color:#161616;font:15px/1.4 Figtree,system-ui,sans-serif;display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:8px 14px}header b{font-size:17px}header small{color:#4c4c49;margin-left:auto}
+.seg{display:flex;gap:2px;overflow-x:auto}button,a{font:inherit;color:inherit;border:0;background:none;min-height:40px;padding:0 13px;border-radius:8px;cursor:pointer;font-weight:600;text-decoration:none;display:inline-flex;align-items:center}.seg .on{background:#161616;color:#fff}:focus-visible{outline:3px solid #0a58ff;outline-offset:1px}
+main{flex:1;display:grid;gap:10px;padding:0 14px 14px;grid-template-columns:repeat(var(--n,2),minmax(0,1fr));align-content:start;grid-auto-rows:max-content;overflow:auto}
+figure{margin:0;background:#fff;border-radius:10px;overflow:hidden}figcaption{display:flex;align-items:center;gap:8px;padding:2px 4px 2px 14px}figcaption b{white-space:nowrap}figcaption span{color:#4c4c49;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v{position:relative;overflow:hidden}iframe{border:0;position:absolute;left:0;top:0;transform-origin:0 0;background:#111}
+.one{--n:1!important}.one figure:not(.big){display:none}</style></head><body>
+<header><b>Kopyo</b><div class=seg id=views></div><div class=seg id=size><button data-w=1440 class=on>Desktop</button><button data-w=390>Phone</button></div><small>Sample accounts and downloads</small></header><main id=m></main>
+<script>{
+const V=[['home','Home'],['discover','Discover'],['title-slow','Show page'],['title-flow','Movie page'],['player-silo','Player'],['admin','Admin'],['setup','First run']],
+F=[['1-marquee','Marquee','Classic streaming, big hero and rows'],['2-spotlight','Spotlight','One screen, artwork fills the room'],['3-shelf','Shelf','Dense poster wall, queue always visible'],['4-matinee','Matinee','Light, colour from each title']];
+const m=document.getElementById('m'),vs=document.getElementById('views'),sz=document.getElementById('size');let v='home',w=1440;
+vs.innerHTML=V.map(x=>`<button data-v=${x[0]}>${x[1]}</button>`).join('');
+m.innerHTML=F.map((f,i)=>`<figure><figcaption><b>${i+1}. ${f[1]}</b><span>${f[2]}</span><button data-big>Enlarge</button><a href="${f[0]}.html" target=_blank>Open</a></figcaption><div class=v><iframe src="${f[0]}.html#home" title="${f[1]}"></iframe></div></figure>`).join('');
+const fit=()=>{const one=m.classList.contains('one'),W=innerWidth,ph=w==390;m.style.setProperty('--n',one?1:ph||W>1500?4:W<620?1:2);if(ph&&W<620)m.style.setProperty('--n',2);
+ for(const b of m.querySelectorAll('.v')){const c=b.clientWidth;if(!c)continue;let s=c/w,h=ph?844:900;if(one){const H=innerHeight-130;if(ph){s=Math.min(1,H/844)}else h=Math.max(700,H/s)}const f=b.firstChild;f.style.width=w+'px';f.style.height=h+'px';f.style.transform=`scale(${s})`;f.style.left=one&&ph?(c-w*s)/2+'px':0;b.style.height=h*s+'px'}};
+const mark=()=>{for(const b of vs.children)b.classList.toggle('on',b.dataset.v==v);for(const b of sz.children)b.classList.toggle('on',b.dataset.w==w)};
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.v){v=b.dataset.v;for(const f of m.querySelectorAll('iframe'))f.contentWindow.location.hash=v}else if(b.dataset.w)w=+b.dataset.w;else{const g=b.closest('figure'),on=!m.classList.contains('one');m.classList.toggle('one',on);g.classList.toggle('big',on);b.textContent=on?'Show all four':'Enlarge'}mark();fit()});
+const ro=new ResizeObserver(fit);ro.observe(document.body);mark()}
+</script></body></html>
