@@ -29,7 +29,7 @@ from .arr import Arr, Qbittorrent, Status
 from .ctx import Ctx
 from .db import loads
 from .library import Library
-from .meta import GENRES, IMDB, Meta
+from .meta import GENRES, IMDB, Meta, norm
 from .net import RemoteError, quote, shown
 
 log = logging.getLogger("kopyo.requests")
@@ -49,7 +49,7 @@ class Acquire:
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         adm.jobs.on_finish = lambda _jid: self.wake()
-        lib.known = self.known
+        lib.known, lib.by_name, meta.spare = self.known, self.by_name, self.details
 
     async def start(self) -> None:
         self._task = asyncio.create_task(self._loop())
@@ -87,6 +87,16 @@ class Acquire:
                 except RemoteError as e:
                     log.info("asking about the library: %s", e)
         return out
+
+    async def by_name(self, kind: str, wanted: list[str], year: int) -> str:
+        """The IMDb id Radarr or Sonarr has for a title that the catalogue does not find."""
+        arr = self.arrs[kind]
+        return await arr.find(wanted, year, norm) if arr.cfg.ready else ""
+
+    async def details(self, imdb: str, kind: str) -> dict | None:
+        """Radarr and Sonarr get theirs from TMDB and TheTVDB, which know new titles sooner than the catalogue."""
+        arr = self.arrs[kind]
+        return await arr.details(imdb) if arr.cfg.ready else None
 
     # -- the loop's work --------------------------------------------------------------------------
     def open(self) -> list[dict]:

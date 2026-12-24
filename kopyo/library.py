@@ -86,6 +86,7 @@ class Library:
         self._one_scan = asyncio.Lock()
         self.last: dict = {"at": 0, "problems": [], "files": 0}
         self.known: Callable[[], Awaitable[dict[str, str]]] | None = None      # folder -> IMDb id, from Radarr/Sonarr
+        self.by_name: Callable[[str, list[str], int], Awaitable[str]] | None = None     # kind, names, year -> IMDb id, from the same
         self.on_scan: list[Callable[[], Awaitable[None]]] = []           # run first, e.g. subtitle files
         self.on_rematch: list[Callable[[list[int]], None]] = []               # told about media that turned out to be another title
         self.after_scan: list[Callable[[list[int]], None]] = []                # told about new or changed media ids
@@ -244,7 +245,7 @@ class Library:
             try:
                 imdb = known.get(r["folder"], "")
                 c = await self.meta.title(imdb, r["kind"]) if IMDB.match(imdb) else None
-                c = c or await self.meta.match(r["kind"], r["title"], r["year"])
+                c = c or await self.meta.match(r["kind"], r["title"], r["year"]) or await self._ask_services(r)
             except RemoteError as e:
                 log.info("identifying %r: %s", r["title"], e)
                 continue                          # not 'checked': try again at the next scan
@@ -252,6 +253,18 @@ class Library:
                 log.exception("identifying %r", r["title"])
                 continue
             self.set_match(r["id"], c)
+
+    async def _ask_services(self, r: dict) -> dict | None:
+        """The catalogue has no such title. Radarr or Sonarr may, under the folder's name or the fuller one of the file."""
+        wanted, year = [r["title"]], r["year"]
+        if r["kind"] == "movie":
+            for m in self.ctx.db.q("SELECT path FROM media WHERE title_id=? AND gone=0 LIMIT 3", (r["id"],)):
+                name, y = names.title_year(PurePosixPath(m["path"]).stem)
+                if name and name not in wanted and (not year or not y or abs(y - year) <= 1):
+                    wanted.append(name)
+                    year = year or y
+        imdb = await self.by_name(r["kind"], wanted, year) if self.by_name and year else ""
+        return await self.meta.title(imdb, r["kind"]) if IMDB.match(imdb) else None
 
     def set_match(self, title_id: int, c: dict | None) -> None:
         kw = {"checked": time.time()}

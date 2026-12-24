@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from urllib.parse import quote
 
@@ -99,6 +100,8 @@ class Meta:
         self.locks: dict[str, asyncio.Lock] = {}
         self.img_dir = Path(ctx.settings.cache) / "img"
         self.missing: dict[str, float] = {}
+        self.spare: Callable[[str, str], Awaitable[dict | None]] | None = None        # Radarr's and Sonarr's details
+        self.nothing: dict[str, float] = {}               # what they don't know either, for an hour
 
     async def start(self) -> None:
         self.img_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -158,7 +161,33 @@ class Meta:
                 if kind or k == "movie" or c["episodes"]:
                     return c
                 spare = c
-        return spare
+        return spare or await self._from_services(imdb, kind)
+
+    async def _from_services(self, imdb: str, kind: str) -> dict | None:
+        """For titles the catalogue knows nothing about, mostly new ones."""
+        if not self.spare:
+            return None
+        for k in ([kind] if kind else ["movie", "show"]):
+            key = f"spare:{k}:{imdb}"
+            async with self._lock(key):
+                row = self.ctx.db.one("SELECT at, body FROM meta_cache WHERE key=?", (key,))
+                data = json.loads(row["body"]) if row else None
+                if (not row or time.time() - row["at"] > 24 * HOUR) and self.nothing.get(key, 0) < time.time():
+                    try:
+                        data = await self.spare(imdb, k) or data
+                    except RemoteError as e:
+                        log.info("asking about %s: %s", imdb, e)
+                    else:
+                        if data:
+                            self.ctx.db.x("INSERT OR REPLACE INTO meta_cache (key, at, body) VALUES (?,?,?)", (key, time.time(), json.dumps(data)))
+                        else:
+                            if len(self.nothing) > 5000:
+                                self.nothing.clear()
+                            self.nothing[key] = time.time() + HOUR
+            c = full(data) if data else None
+            if c:
+                return c
+        return None
 
     async def catalog(self, kind: str, which: str = "top", genre: str = "", skip: int = 0) -> list[dict]:
         extra = "&".join(x for x in (f"genre={quote(genre)}" if genre else "", f"skip={skip}" if skip else "") if x)

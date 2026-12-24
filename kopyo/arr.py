@@ -105,6 +105,41 @@ class Arr:
     async def items(self) -> list[dict]:
         return rows(await self.call("GET", "/movie" if self.kind == "movie" else "/series"))
 
+    async def details(self, imdb: str) -> dict | None:
+        """A title in the catalogue's shape (see meta.card), from what the service knows about it."""
+        hit = next((i for i in await self.items() if i.get("imdbId") == imdb), None)
+        if not hit:
+            try:
+                hit = await self._lookup(imdb, 0)
+            except RemoteError as e:
+                if e.code == 404:
+                    return None
+                raise
+        if hit.get("imdbId") != imdb:
+            return None
+        rating = (hit.get("ratings") or {}).get("imdb") if self.kind == "movie" and isinstance(hit.get("ratings"), dict) else None
+        episodes = rows(await self.call("GET", "/episode", params={"seriesId": int(hit["id"])})) if self.kind == "show" and hit.get("id") else []
+        return {"imdb_id": imdb, "type": "movie" if self.kind == "movie" else "series", "name": hit.get("title"), "releaseInfo": hit.get("year"),
+                "imdbRating": f"{num(rating.get('value')):.1f}" if isinstance(rating, dict) and num(rating.get("value")) > 0 else "",
+                "genres": hit.get("genres"), "description": hit.get("overview"), "runtime": hit.get("runtime"), "status": hit.get("status"),
+                "released": hit.get("inCinemas") or hit.get("digitalRelease") or hit.get("firstAired"),
+                "moviedb_id": hit.get("tmdbId"), "tvdb_id": hit.get("tvdbId"),
+                "videos": [{"season": e.get("seasonNumber"), "episode": e.get("episodeNumber"), "name": e.get("title"),
+                            "overview": e.get("overview"), "released": e.get("airDateUtc")} for e in episodes]}
+
+    async def find(self, wanted: list[str], year: int, norm: Callable[[str], str]) -> str:
+        """The IMDb id of the title with exactly one of these names, from about that year. "" when there is none."""
+        names = {norm(w) for w in wanted} - {""}
+
+        def pick(hits: list[dict]) -> str:
+            ids = {str(h.get("imdbId") or "") for h in hits if abs(num(h.get("year")) - year) <= 1 and
+                   names & {norm(str(h.get("title") or "")), norm(str(h.get("originalTitle") or ""))}} - {""}
+            return ids.pop() if len(ids) == 1 else ""
+        found = pick(await self.items())
+        for w in wanted if not found else []:
+            found = found or pick(rows(await self.call("GET", "/movie/lookup" if self.kind == "movie" else "/series/lookup", params={"term": w})))
+        return found
+
     async def _lookup(self, imdb: str, other: int) -> dict:
         """The title as the service's own catalogue knows it."""
         if self.kind == "movie" and other:

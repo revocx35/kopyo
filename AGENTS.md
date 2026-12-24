@@ -18,7 +18,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 3        # 168 tests, about 22 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 3        # 174 tests, about 22 s, needs ffmpeg and ffprobe
 .venv/bin/ruff check kopyo tests
 KOPYO_DATA_DIR=./dev KOPYO_MEDIA_ROOTS=/path/to/media .venv/bin/python -m kopyo      # https://127.0.0.1:8460
 docker compose up -d --build
@@ -41,7 +41,7 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - Turn off certificate checks, or put secrets in URLs, logs, notes or API answers (`config.redact`).
 - Edit the owner's own Hermes or Claude Code configuration on agent machines.
 - Commit `design/art/` (third-party artwork), `.env` or `data/`.
-- Scrape the TMDB website (it answers 403). Metadata comes from Cinemeta.
+- Scrape the TMDB website (it answers 403). Metadata comes from Cinemeta, and from Radarr and Sonarr when it has none (`Meta.spare`).
 
 ## Gotchas
 - The player's clock is `offset + video.currentTime`: the server starts a new stream at each far seek.

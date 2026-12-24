@@ -358,6 +358,46 @@ def test_folders_known_to_radarr_identify_titles(rig, admin, media):
     assert admin.get(f"/api/titles/{MOVIE}").json()["in_library"]
 
 
+NEW = {"id": 1, "imdbId": "tt0000077", "tmdbId": 77, "title": "Strange Film 8 - Part 1: On Tab", "originalTitle": "Garip Film 8", "year": 2026,
+       "overview": "About <b>debts</b>.", "genres": ["Comedy"], "runtime": 88, "ratings": {"imdb": {"value": 6.25}}, "path": "/data/movies/Elsewhere"}
+
+
+def test_radarr_knows_a_film_the_catalogue_does_not(rig, admin, media):
+    """New films: the catalogue has an empty page, and Radarr expects another folder. The file's name settles it."""
+    rig.radarr.items[1] = NEW
+    media("movies/Strange Film 8 (2026)/Strange.Film.8.Part.1.On.Tab.2026.1080p.WEB-DL.mkv")
+    admin.portal.call(rig.lib.scan)
+    t = admin.get("/api/titles/tt0000077").json()
+    assert t["in_library"] and t["title"] == NEW["title"] and t["overview"] == NEW["overview"] and t["runtime"] == 88 and t["rating"] in ("6.2", "6.3")
+    rig.radarr.down = True                                           # remembered
+    rig.lib.meta.nothing.clear()
+    assert admin.get("/api/titles/tt0000077").json()["title"] == NEW["title"]
+
+
+@pytest.mark.parametrize("folder", ["Strange Film 8 (2020)", "Strange Film (2026)", "Strange Film 8 Part 2 (2026)"])
+def test_a_similar_name_is_not_enough(rig, admin, media, folder):
+    rig.radarr.items[1] = NEW | {"originalTitle": ""}
+    media(f"movies/{folder}/x.mkv")
+    admin.portal.call(rig.lib.scan)
+    assert not rig.lib.ctx.db.one("SELECT imdb FROM titles")["imdb"]
+
+
+def test_match_by_hand_uses_radarrs_details(rig, admin, media):
+    rig.radarr.items[1] = NEW
+    media("movies/abc/x.mkv")
+    admin.portal.call(rig.lib.scan)
+    tid = rig.lib.ctx.db.one("SELECT id FROM titles")["id"]
+    assert admin.post("/api/admin/library/match", json={"title_id": tid, "imdb": "tt0000078"}).status_code == 422
+    assert admin.post("/api/admin/library/match", json={"title_id": tid, "imdb": "tt0000077"}).status_code == 200
+
+
+def test_sonarr_brings_the_episodes(rig, admin):
+    rig.sonarr.items[1] = {"id": 1, "imdbId": "tt0000088", "tvdbId": 88, "title": "New Show", "year": 2026, "overview": "x", "path": "/data/tv/New Show"}
+    rig.sonarr.episodes[1] = [{"id": 1, "seasonNumber": 1, "episodeNumber": 1, "title": "Pilot", "airDateUtc": "2026-01-01T00:00:00Z", "monitored": True, "hasFile": False}]
+    t = admin.get("/api/titles/tt0000088").json()
+    assert t["title"] == "New Show" and "Pilot" in json.dumps(t)
+
+
 def test_agent_endpoints_reject_strangers(rig, admin, client):
     c = client()
     assert c.post("/mcp", json={}).status_code == 401
