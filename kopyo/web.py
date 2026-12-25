@@ -14,7 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.datastructures import MutableHeaders
 
-from . import accounts, acquire, admin, library, markers, meta, playback, security, subfetch, subs, tls
+from . import accounts, acquire, admin, library, markers, meta, offline, playback, security, subfetch, subs, tls
 from .adm.api import Adm, internal_app
 from .adm.api import register as register_adm
 from .config import ConfigStore
@@ -140,6 +140,8 @@ def create_app(settings: Settings, files: tls.TlsFiles, transport=None) -> FastA
     admin.register(app, ctx, changed)
     playback.register(app, ctx, player)
     subs.register(app, ctx, tracks)
+    keep = offline.Offline(ctx, player)
+    offline.register(app, ctx, keep)
     fetcher = subfetch.Fetcher(ctx, lib, tracks)
     lib.after_scan.append(fetcher.media_changed)
     lib.on_rematch.append(fetcher.media_changed)
@@ -150,10 +152,10 @@ def create_app(settings: Settings, files: tls.TlsFiles, transport=None) -> FastA
     register_adm(app, ctx, adm)
     acquire.register(app, ctx, acq)
     changed.append(lambda _section: acq.wake())
-    ctx.services += [titles, tracks, player, marks, adm, acq, fetcher, lib]
+    ctx.services += [titles, tracks, player, keep, marks, adm, acq, fetcher, lib]
     app.state.fetcher = fetcher
     app.state.adm, app.state.acq, app.state.internal = adm, acq, internal_app(ctx, adm)
-    app.state.lib, app.state.meta, app.state.player, app.state.marks = lib, titles, player, marks
+    app.state.lib, app.state.meta, app.state.player, app.state.marks, app.state.offline = lib, titles, player, marks, keep
 
     @app.get("/")
     async def index():

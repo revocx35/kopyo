@@ -134,6 +134,7 @@ class Subtitles(BaseModel):
 class Playback(BaseModel):
     gpu: Literal["auto", "vaapi", "nvenc", "off"] = "auto"
     max_transcodes: int = Field(default=4, ge=1, le=32)
+    offline_gb: int = Field(default=10, ge=0, le=2000)      # room for files converted for phones; 0 = originals only
     detect_intros: bool = True
     skip_mode: Literal["button", "auto", "off"] = "button"
 

@@ -208,6 +208,7 @@ function playback(v, cfg, quietly, save) {
   look();
   return panel('Playback', h('label.sw', h('span', 'Convert on', gpu), select([['auto', 'Any GPU'], ['vaapi', 'Intel or AMD'], ['nvenc', 'NVIDIA'], ['off', 'Processor']], c.gpu, async x => { await quietly('playback', { gpu: x }); setTimeout(() => v.alive && look(), 2500); }, 'Convert on')),
     h('label.sw', h('span', 'Conversions at the same time'), select([1, 2, 3, 4, 6, 8, 12].map(n => [n, String(n)]), c.max_transcodes, x => quietly('playback', { max_transcodes: Number(x) }), 'Conversions at the same time')),
+    h('label.sw', h('span', 'Room for phone downloads', h('small', 'Smaller copies wait here until the phone has fetched them')), select([[0, 'Originals only'], ...[5, 10, 20, 50, 100, 200].map(n => [n, `${n} GB`])], c.offline_gb, x => quietly('playback', { offline_gb: Number(x) }), 'Room for phone downloads')),
     addSwitch('Find intros and credits', c.detect_intros, on => save('playback', { detect_intros: on }), 'Compares the sound of the episodes of a season'),
     h('label.sw', h('span', 'When an intro starts'), select([['button', 'Show a skip button'], ['auto', 'Skip automatically'], ['off', 'Do nothing']], c.skip_mode, x => quietly('playback', { skip_mode: x }), 'When an intro starts')));
 }

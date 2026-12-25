@@ -2,13 +2,13 @@
 
 One streaming app: plays a local library, sends requests to Radarr/Sonarr (separate services), watches qBittorrent, and has **ADM** (an AI-agent download manager) built in. Python (FastAPI, SQLite) and a plain-JavaScript page. Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing how parts work together.
 
-**Status:** in use on the owner's server since December 2026 (where: shared notes, not here). There are no database migrations yet: the next schema change needs one, a fresh `data/` is no longer an option.
+**Status:** in use on the owner's server since December 2026 (where: shared notes, not here). There are no database migrations yet: new tables are simply added (`CREATE TABLE IF NOT EXISTS`), but a changed column needs a migration, a fresh `data/` is no longer an option.
 
 ## Layout
 - `kopyo/web.py`: app assembly, the guard (sessions, CSRF, admin role, headers), static files. `accounts.py`, `security.py`: sign-in.
 - `config.py` (settings from the UI, `data/config.json`), `settings.py` (`KOPYO_*` environment), `db.py` (schema), `ctx.py` (what every part shares).
 - `library.py`, `names.py`, `probe.py`, `meta.py`: scanning, identifying, progress, artwork. `shelves.py`: which rows Home shows (pure functions, no database). `files.py`: changing files in folders others write to.
-- `playback.py`, `transcode.py`: sessions and ffmpeg. `markers.py`: intros and credits. `subs.py`: showing subtitles. `subfetch.py`: getting them.
+- `playback.py`, `transcode.py`: sessions and ffmpeg. `offline.py`: files for keeping on a phone. `markers.py`: intros and credits. `subs.py`: showing subtitles. `subfetch.py`: getting them.
 - `acquire.py` (requests, the state machine), `arr.py` (Radarr, Sonarr, qBittorrent clients).
 - `kopyo/adm/`: the built-in ADM, taken from the stand-alone ADM project. `jobs.py` job loop, `mcp.py` the agents' tools, `api.py` agent endpoints and admin settings, `sshrun.py` agents over SSH, `remote.py` telerouter, `library.py` placing files.
 - `kopyo/static/`: the page. `ui.js` helpers, icons, dialogs and the backdrop, `app.js` router, top bar and sign-in, `cards.js` posters, logos and rows, `home.js`, `browse.js` (Discover and the walls), `title.js`, `requests.js` (asking for titles, download states), `player.js`, `admin.js`, `adm.js` (choosing agent and model). One `app.css`. No build step.
@@ -18,7 +18,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 3        # 202 tests, about 25 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 3        # 210 tests, about 40 s, needs ffmpeg and ffprobe
 .venv/bin/ruff check kopyo tests
 KOPYO_DATA_DIR=./dev KOPYO_MEDIA_ROOTS=/path/to/media .venv/bin/python -m kopyo      # https://127.0.0.1:8460
 docker compose up -d --build
@@ -56,4 +56,5 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - Text from agents can repeat their tokens: `store.hide()` runs on everything `store.py` keeps and on every line `sshrun.poll` reads.
 - `runner` is `telerouter`, `tr:<machine id>` or an SSH machine's id: ask `via_telerouter()`, never compare with one word.
 - Several agents on one host are several machine entries, each with its own tunnel port (picked when none is given).
-- There is no mobile app. The page itself must work at phone width.
+- The Android app is its own repo, `kopyo_android`. It uses the same API with the same cookie and CSRF token: a changed answer or a new screen here must reach it too. The page itself must also work at phone width.
+- `offline.mtime` and `size` pin the original a phone is fetching: when the file is replaced, the rest of it would not fit, so the job ends with a 404 and the phone starts again.

@@ -14,6 +14,7 @@ log = logging.getLogger("kopyo.transcode")
 SEGMENT = 4
 BITRATE = {2160: 20_000, 1440: 12_000, 1080: 8_000, 720: 4_000, 480: 1_800, 360: 900}      # kbit/s ceilings
 HEIGHTS = sorted(BITRATE)
+SMALLER = 0.6                            # HEVC needs about this much of what H.264 needs
 
 
 @dataclass
@@ -22,6 +23,7 @@ class Gpu:
     device: str = ""
     name: str = "CPU"
     tried: list[str] = field(default_factory=list)
+    hevc: bool = False                   # it also encodes HEVC (for downloads)
 
 
 @dataclass
@@ -36,20 +38,26 @@ class Plan:
 async def detect_gpu(ffmpeg: str, want: str) -> Gpu:
     """Try a real (tiny) encode: a device node that exists is no proof that it works."""
     tried = []
+    sample = ["-f", "lavfi", "-i", "testsrc2=s=640x360:d=0.3"]
+
+    async def works(*args: str) -> str:
+        try:
+            await run(ffmpeg, "-v", "error", *args, "-f", "null", "-", timeout=20)
+            return ""
+        except (ProbeError, OSError) as e:
+            return str(e) or type(e).__name__
     if want in ("auto", "vaapi"):
         for dev in sorted(glob.glob("/dev/dri/renderD*")):
-            try:
-                await run(ffmpeg, "-v", "error", "-init_hw_device", f"vaapi=va:{dev}", "-filter_hw_device", "va", "-f", "lavfi", "-i",
-                          "testsrc2=s=640x360:d=0.3", "-vf", "format=nv12,hwupload,scale_vaapi=w=320:h=-2", "-c:v", "h264_vaapi", "-f", "null", "-", timeout=20)
-                return Gpu("vaapi", dev, f"VAAPI on {os.path.basename(dev)}", tried)
-            except (ProbeError, OSError) as e:
-                tried.append(f"{os.path.basename(dev)}: {e}")
+            args = ["-init_hw_device", f"vaapi=va:{dev}", "-filter_hw_device", "va", *sample, "-vf", "format=nv12,hwupload,scale_vaapi=w=320:h=-2", "-c:v"]
+            why = await works(*args, "h264_vaapi")
+            if not why:
+                return Gpu("vaapi", dev, f"VAAPI on {os.path.basename(dev)}", tried, not await works(*args, "hevc_vaapi"))
+            tried.append(f"{os.path.basename(dev)}: {why}")
     if want in ("auto", "nvenc") and (want == "nvenc" or os.path.exists("/dev/nvidiactl")):
-        try:
-            await run(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=0.3", "-c:v", "h264_nvenc", "-f", "null", "-", timeout=20)
-            return Gpu("nvenc", "", "NVIDIA NVENC", tried)
-        except (ProbeError, OSError) as e:
-            tried.append(f"NVENC: {e}")
+        why = await works(*sample, "-c:v", "h264_nvenc")
+        if not why:
+            return Gpu("nvenc", "", "NVIDIA NVENC", tried, not await works(*sample, "-c:v", "hevc_nvenc"))
+        tried.append(f"NVENC: {why}")
     return Gpu(tried=tried)
 
 
@@ -75,7 +83,7 @@ def plan(info: dict, caps: set[str], max_height: int = 0, audio: int | None = No
     tracks = info["audio"]
     a = next((t for t in tracks if t["index"] == audio), None) or next((t for t in tracks if t["default"]), None) or (tracks[0] if tracks else None)
     aidx = a["index"] if a else None
-    src_h = max(v["height"], round(v["width"] * 9 / 16))             # 1920x800 is still "1080p"
+    src_h = source_height(v)
     why = video_ok(v, caps)
     if not why and max_height and src_h > max_height:
         why = f"quality set to {max_height}p"
@@ -95,31 +103,38 @@ def _scale(w: int, h: int, height: int) -> tuple[int, int]:
     return max(2, round(w * f / 2) * 2), max(2, round(h * f / 2) * 2)
 
 
+def _convert(v: dict, height: int, kbit: int, gpu: Gpu, hevc: bool = False, steady: bool = False) -> tuple[list[str], list[str]]:
+    """(options before the input, video options) for converting to H.264 or HEVC at most `kbit` strong. `steady` aims for
+    the same average on the processor as on a GPU, so that the size of the file is known beforehand."""
+    w, h = _scale(v["width"], v["height"], height)
+    limit = ["-maxrate", f"{kbit}k", "-bufsize", f"{kbit * 2}k"]
+    mean = ["-b:v", f"{kbit * 3 // 4}k"]
+    keys = ["-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT})"]
+    name, profile = ("hevc", ["-profile:v", "main", "-tag:v", "hvc1"]) if hevc else ("h264", ["-profile:v", "high"])
+    if gpu.kind == "vaapi" and not v["rotation"]:
+        # what the GPU can't decode arrives as normal frames: hwupload takes those, GPU frames pass through
+        vf = ["format=nv12|p010|vaapi", "hwupload", *(["deinterlace_vaapi"] if v["interlaced"] else []),
+              *(["tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709"] if v["hdr"] else []), f"scale_vaapi=w={w}:h={h}:format=nv12"]
+        return (["-init_hw_device", f"vaapi=va:{gpu.device}", "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi",
+                 "-filter_hw_device", "va"], ["-c:v", f"{name}_vaapi", *profile, *mean, *limit, *keys, "-vf", ",".join(vf)])
+    vf = ["bwdif"] if v["interlaced"] else []
+    if v["hdr"]:
+        vf += ["zscale=t=linear:npl=100", "format=gbrpf32le", "zscale=p=bt709", "tonemap=hable:desat=0", "zscale=t=bt709:m=bt709:r=tv"]
+    vf += [f"scale={w}:{h}", "format=yuv420p"]
+    if gpu.kind == "nvenc":
+        enc = ["-c:v", f"{name}_nvenc", "-preset", "p4", *profile, *mean, *limit, *keys, "-forced-idr", "1"]
+    else:
+        enc = ["-c:v", "libx265" if hevc else "libx264", "-preset", "veryfast", *(mean if steady else ["-crf", "22"]), *limit, *profile, *keys,
+               *(["-x265-params", "log-level=error"] if hevc else [])]
+    return [], [*enc, "-vf", ",".join(vf)]
+
+
 def command(ffmpeg: str, path: str, info: dict, p: Plan, start: float, out_dir: str, gpu: Gpu, fd: int | None = None) -> list[str]:
     v = info["video"]
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
-    vf, enc = [], []
     if p.mode == "transcode":
-        w, h = _scale(v["width"], v["height"], p.height)
-        kbit = BITRATE[p.height]
-        rate = ["-b:v", f"{kbit * 3 // 4}k", "-maxrate", f"{kbit}k", "-bufsize", f"{kbit * 2}k"]
-        keys = ["-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT})"]
-        soft = [*(["bwdif"] if v["interlaced"] else [])]
-        if v["hdr"]:
-            soft += ["zscale=t=linear:npl=100", "format=gbrpf32le", "zscale=p=bt709", "tonemap=hable:desat=0", "zscale=t=bt709:m=bt709:r=tv"]
-        soft += [f"scale={w}:{h}", "format=yuv420p"]
-        if gpu.kind == "vaapi" and not v["rotation"]:
-            cmd += ["-init_hw_device", f"vaapi=va:{gpu.device}", "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi",
-                    "-filter_hw_device", "va"]
-            # what the GPU can't decode arrives as normal frames: hwupload takes those, GPU frames pass through
-            vf = ["format=nv12|p010|vaapi", "hwupload", *(["deinterlace_vaapi"] if v["interlaced"] else []),
-                  *(["tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709"] if v["hdr"] else []), f"scale_vaapi=w={w}:h={h}:format=nv12"]
-            enc = ["-c:v", "h264_vaapi", "-profile:v", "high", *rate, *keys]
-        elif gpu.kind == "nvenc":
-            vf, enc = soft, ["-c:v", "h264_nvenc", "-preset", "p4", "-profile:v", "high", *rate, *keys, "-forced-idr", "1"]
-        else:
-            vf, enc = soft, ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", f"{kbit}k", "-bufsize", f"{kbit * 2}k",
-                             "-profile:v", "high", *keys]
+        before, enc = _convert(v, p.height, BITRATE[p.height], gpu)
+        cmd += before
     else:
         enc = ["-c:v", "copy", *(["-tag:v", "hvc1"] if v["codec"] == "hevc" else [])]
         cmd += ["-noaccurate_seek"]
@@ -128,9 +143,39 @@ def command(ffmpeg: str, path: str, info: dict, p: Plan, start: float, out_dir: 
     cmd += [*source(path, fd), "-map", f"0:{v['index']}"]
     if p.audio is not None:
         cmd += ["-map", f"0:{p.audio}"]
-    cmd += ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", *enc, *(["-vf", ",".join(vf)] if vf else [])]
+    cmd += ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", *enc]
     if p.audio is not None:
         cmd += ["-c:a", "copy"] if p.copy_audio else ["-c:a", "aac", "-ac", "2", "-b:a", "192k", "-af", "aresample=async=1000"]
     return cmd + ["-max_muxing_queue_size", "2048", "-avoid_negative_ts", "make_zero", "-f", "hls", "-hls_time", str(SEGMENT),
                   "-hls_playlist_type", "event", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4", "-hls_flags",
                   "independent_segments+temp_file", "-hls_segment_filename", f"{out_dir}/s%05d.m4s", f"{out_dir}/index.m3u8"]
+
+
+# -- one whole file, for keeping on a phone -------------------------------------------------------
+def source_height(v: dict) -> int:
+    """1920x800 is still "1080p"."""
+    return max(v["height"], round(v["width"] * 9 / 16))
+
+
+def file_rates(height: int, hevc: bool) -> tuple[int, int]:
+    """(the most the video may take, sound) in kbit/s."""
+    return round(BITRATE[height] * (SMALLER if hevc else 1)), 128 if height <= 480 else 160
+
+
+def file_size(info: dict, height: int, hevc: bool) -> int:
+    """About how many bytes the converted file will have."""
+    video, sound = file_rates(height, hevc)
+    return round((video * 3 / 4 + (sound if info["audio"] else 0)) * 1000 / 8 * info["duration"])
+
+
+def file_command(ffmpeg: str, path: str, info: dict, height: int, hevc: bool, audio: int | None, out: str, gpu: Gpu, fd: int | None = None) -> list[str]:
+    """An MP4 with one picture and one sound track, its index in front. Progress goes to stdout."""
+    v = info["video"]
+    kbit, sound = file_rates(height, hevc)
+    before, enc = _convert(v, height, kbit, gpu, hevc, steady=True)
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "1", *before,
+           *source(path, fd), "-map", f"0:{v['index']}"]
+    if audio is not None:
+        cmd += ["-map", f"0:{audio}", "-c:a", "aac", "-ac", "2", "-b:a", f"{sound}k", "-af", "aresample=async=1000"]
+    return cmd + ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", *enc, "-max_muxing_queue_size", "2048",
+                  "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", "-f", "mp4", out]

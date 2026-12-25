@@ -64,9 +64,9 @@ class Ctx:
 
     @property
     def anchors(self) -> Anchors:
-        """The folders media and subtitles may be in: the libraries, and where fetched subtitles are kept."""
-        own = str(self.store.path.parent / "subtitles")
-        return [(x.path, self.settings.media_roots) for x in self.cfg.libraries] + [(own, [own])]
+        """The folders media and subtitles may be in: the libraries, where fetched subtitles are kept, and copies for phones."""
+        own = [str(self.store.path.parent / "subtitles"), os.path.join(self.settings.cache, "offline")]
+        return [(x.path, self.settings.media_roots) for x in self.cfg.libraries] + [(o, [o]) for o in own]
 
     @contextlib.asynccontextmanager
     async def opened(self, path: str):
