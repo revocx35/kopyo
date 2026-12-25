@@ -474,8 +474,6 @@ def register(app: FastAPI, ctx: Ctx, lib: Library) -> None:
             out |= {"watched": bool(p.get("watched")), "position": p.get("position", 0)}
         return out
 
-    cleared: dict[tuple[int, int, int, int], float] = {}          # marked as unwatched, just now
-
     def save_progress(uid: int, m: dict, position: float, watched: bool, at: float) -> None:
         db.x("INSERT INTO progress (user_id, title_id, season, episode, position, duration, watched, updated) VALUES (?,?,?,?,?,?,?,?) "
              "ON CONFLICT (user_id, title_id, season, episode) DO UPDATE SET position=excluded.position, duration=excluded.duration, "
@@ -490,7 +488,9 @@ def register(app: FastAPI, ctx: Ctx, lib: Library) -> None:
         uid, now = request.state.user["id"], time.time()
         at, unit = min(body.at or now, now), (m["title_id"], m["season"], m["episode"])
         old = db.one("SELECT watched, updated FROM progress WHERE user_id=? AND title_id=? AND season=? AND episode=?", (uid, *unit))
-        if max(old["updated"] if old else 0, cleared.get((uid, *unit), 0)) > at:
+        # marked as unwatched meanwhile: a phone that was offline for weeks must not bring the old place back
+        cleared = db.one("SELECT at FROM unwatched WHERE user_id=? AND title_id=? AND season=? AND episode=?", (uid, *unit))
+        if max(old["updated"] if old else 0, cleared["at"] if cleared else 0) > at:
             return {"watched": bool(old and old["watched"])}
         end = m["duration"] * WATCHED_AT if m["duration"] else float("inf")
         credits = db.one("SELECT start FROM markers WHERE media_id=? AND kind='credits'", (m["id"],))
@@ -505,8 +505,6 @@ def register(app: FastAPI, ctx: Ctx, lib: Library) -> None:
     @app.post("/api/watched")
     async def watched(body: Watched, request: Request):
         uid, ids = request.state.user["id"], [t["id"] for t in lib.titles_of(body.key)]
-        for k in [k for k, at in cleared.items() if at < time.time() - 3600]:
-            del cleared[k]
         for m in lib.media_of(ids):
             if (body.season is None or m["season"] == body.season) and \
                     (body.episode is None or m["episode"] <= body.episode <= max(m["episode"], m["episode_end"])):
@@ -514,7 +512,8 @@ def register(app: FastAPI, ctx: Ctx, lib: Library) -> None:
                     save_progress(uid, m, 0, True, time.time())
                 else:
                     for tid in ids:
-                        cleared[uid, tid, m["season"], m["episode"]] = time.time()
+                        db.x("INSERT OR REPLACE INTO unwatched (user_id, title_id, season, episode, at) VALUES (?,?,?,?,?)",
+                             (uid, tid, m["season"], m["episode"], time.time()))
                         db.x("DELETE FROM progress WHERE user_id=? AND title_id=? AND season=? AND episode=?", (uid, tid, m["season"], m["episode"]))
         return {"ok": True}
 

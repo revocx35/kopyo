@@ -2,13 +2,14 @@
 
 A copy is converted as a whole before it is fetched, so that the phone knows its size and can go on after a break. One
 conversion runs at a time and gives way to people who are watching. Copies are temporary: the phone deletes the job when it
-has the file, and what nobody fetches is removed after three days."""
+has the file, and what nobody asks for is removed after three days."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import logging
+import os
 import secrets
 import shutil
 import signal
@@ -22,23 +23,31 @@ from pydantic import BaseModel, Field
 from . import transcode
 from .ctx import Ctx
 from .db import loads
-from .playback import Player, drain, stream_file
+from .playback import FileReplaced, Player, drain, stream_file
 from .transcode import Gpu
 
 log = logging.getLogger("kopyo.offline")
 KEEP_S = 3 * 86400
 PER_USER = 200                  # unfinished jobs: a long show, not a flood
 SPARE = 1024 ** 3               # never fill the disk to the last byte
+NO_ROOM = "The server ran out of room for this file. Try a smaller size, or later."
 WORTH = 0.9                     # a copy that is hardly smaller than the original is no use
+
+
+def reserve(size: int) -> int:
+    """The estimate is an average: a restless film takes up to the full bitrate, a third more."""
+    return size * 4 // 3
 
 
 def choices(info: dict, size: int, gpu: Gpu, room: int) -> list[dict]:
     """The smaller copies worth offering, best first."""
     out = []
+    if not info["duration"]:                    # nobody knows how large it would become
+        return out
     for hevc in ([False, True] if gpu.hevc else [False]):
         for h in reversed(transcode.HEIGHTS):
             n = transcode.file_size(info, h, hevc)
-            if h <= min(1080, max(360, transcode.source_height(info["video"]))) and n < min(size * WORTH, room):
+            if h <= min(1080, max(360, transcode.source_height(info["video"]))) and n < size * WORTH and reserve(n) < room:
                 out.append({"height": h, "codec": "hevc" if hevc else "h264", "size": n})
     return sorted(out, key=lambda c: (-c["height"], c["codec"]))
 
@@ -89,7 +98,7 @@ class Offline:
 
     def sweep(self) -> None:
         """Forget old jobs, and remove every file that belongs to none."""
-        self.ctx.db.x("DELETE FROM offline WHERE updated < ? AND state IN ('ready','failed')", (time.time() - KEEP_S,))
+        self.ctx.db.x("DELETE FROM offline WHERE updated < ? AND state<>'converting'", (time.time() - KEEP_S,))
         # listed before the question: a file that appears in between has a job we would not see
         there = list(self.root.iterdir())
         known = {f"{r['id']}.mp4" for r in self.ctx.db.q("SELECT id FROM offline WHERE state='ready' AND height>0")}
@@ -99,21 +108,35 @@ class Offline:
         for lost in known - {f.name for f in there}:                                        # somebody emptied the cache
             self.ctx.db.x("DELETE FROM offline WHERE id=?", (lost.removesuffix(".mp4"),))
 
+    def _used(self) -> int:
+        n = 0
+        for f in self.root.iterdir():
+            with contextlib.suppress(FileNotFoundError):            # fetched and dropped this moment
+                n += f.stat().st_size
+        return n
+
     def _fits(self, size: int) -> bool:
-        used = sum(f.stat().st_size for f in self.root.iterdir())
-        return used + size <= self.room and shutil.disk_usage(self.root).free > size + SPARE
+        return self._used() + size <= self.room and shutil.disk_usage(self.root).free > size + SPARE
+
+    def _overflows(self) -> bool:
+        """The file being made takes more than was thought, or something else fills the disk."""
+        return self._used() > self.room or shutil.disk_usage(self.root).free < SPARE // 2
 
     async def _one(self) -> bool:
         """Convert the oldest job there is room for. False when there is nothing to do right now."""
         db = self.ctx.db
-        j = db.one("SELECT o.*, m.path, m.probe, m.gone FROM offline o JOIN media m ON m.id=o.media_id WHERE o.state='waiting' ORDER BY o.created, o.rowid LIMIT 1")
-        if not j:
-            return False
-        info = loads(j["probe"], None)
-        if not info or j["gone"]:
-            self._end(j["id"], "failed", error="That file is not there any more.")
-            return True
-        if not await asyncio.to_thread(self._fits, transcode.file_size(info, j["height"], j["codec"] == "hevc")):
+        for j in db.q("SELECT o.*, m.path, m.probe, m.gone FROM offline o JOIN media m ON m.id=o.media_id WHERE o.state='waiting' ORDER BY o.created, o.rowid"):
+            info = loads(j["probe"], None)
+            if not info or j["gone"]:
+                self._end(j["id"], "failed", error="That file is not there any more.")
+                continue
+            need = reserve(transcode.file_size(info, j["height"], j["codec"] == "hevc"))
+            if not need or need > self.room:                # the admin made the room smaller meanwhile
+                self._end(j["id"], "failed", error="The server has too little room set aside for this size. Try a smaller one.")
+                continue
+            if await asyncio.to_thread(self._fits, need):
+                break
+        else:
             return False                                    # until a phone has fetched something
         self.now, self.part = j["id"], 0.0
         db.x("UPDATE offline SET state='converting', updated=? WHERE id=?", (time.time(), j["id"]))
@@ -122,13 +145,13 @@ class Offline:
             gpu = self.player.gpu
             for on in [gpu, Gpu()] if gpu.kind != "off" else [gpu]:
                 why = await self._convert(j, info, on, part)
-                if not why or not self._wanted(j["id"]):
+                if not why or why == NO_ROOM or not self._wanted(j["id"]):
                     break
                 log.warning("converting media %d for a phone on %s: %s", j["media_id"], on.name, why)
             if not self._wanted(j["id"]):
                 return True
             if why:
-                self._end(j["id"], "failed", error="This file could not be converted.")
+                self._end(j["id"], "failed", error=NO_ROOM if why == NO_ROOM else "This file could not be converted.")
             else:
                 size = part.stat().st_size
                 part.replace(self.file(j["id"]))
@@ -151,10 +174,10 @@ class Offline:
         sets = "".join(f", {k}=?" for k in kw)
         self.ctx.db.x(f"UPDATE offline SET state=?, updated=?{sets} WHERE id=?", (state, time.time(), *kw.values(), jid))
 
-    def _give_way(self) -> bool:
-        """People who watch come first: without a GPU always, with one when all its places are taken."""
+    def _give_way(self, gpu: Gpu) -> bool:
+        """People who watch come first: on the processor always, on a GPU when all its places are taken."""
         live = sum(1 for s in self.player.sessions.values() if s.plan.mode == "transcode")
-        return live > 0 if self.player.gpu.kind == "off" else live >= self.ctx.cfg.playback.max_transcodes
+        return live > 0 if gpu.kind == "off" else live >= self.ctx.cfg.playback.max_transcodes
 
     async def _convert(self, j: dict, info: dict, gpu: Gpu, part: Path) -> str:
         """'' when it worked, else why not."""
@@ -168,21 +191,23 @@ class Offline:
             return str(e)
         errors, paused = bytearray(), False
         side = [asyncio.create_task(drain(p.stderr, errors)), asyncio.create_task(self._follow(p.stdout, info["duration"]))]
+        over = asyncio.create_task(p.wait())
         try:
             while p.returncode is None:
                 if not self._wanted(j["id"]):
                     return "cancelled"
-                if self._give_way() != paused:
+                if await asyncio.to_thread(self._overflows):
+                    return NO_ROOM
+                if self._give_way(gpu) != paused:
                     paused = not paused
                     p.send_signal(signal.SIGSTOP if paused else signal.SIGCONT)
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(asyncio.shield(p.wait()), 1)
+                await asyncio.wait({over}, timeout=1)
             await asyncio.gather(*side)
         finally:
             if p.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     p.kill()                                # also ends a stopped process
-                await p.wait()
+            await over
             for t in side:
                 t.cancel()
             self.proc = None
@@ -238,6 +263,8 @@ def register(app: FastAPI, ctx: Ctx, off: Offline) -> None:
 
     @app.get("/api/offline")
     async def mine(request: Request):
+        now = time.time()                       # a phone that asks still wants them
+        db.x("UPDATE offline SET updated=? WHERE user_id=? AND state='waiting' AND updated<?", (now, request.state.user["id"], now - 3600))
         return {"jobs": [view(j) for j in db.q("SELECT * FROM offline WHERE user_id=? ORDER BY created, rowid", (request.state.user["id"],))]}
 
     @app.post("/api/offline")
@@ -251,16 +278,23 @@ def register(app: FastAPI, ctx: Ctx, off: Offline) -> None:
             tracks = info["audio"]
             pick = next((a for a in tracks if a["index"] == body.audio), None) or next((a for a in tracks if a["default"]), None) or (tracks[0] if tracks else None)
             audio = pick["index"] if pick else None
+        now_there = (0, 0.0)
+        if not body.height:
+            try:                                # not what the last scan saw: the file may be another one since
+                st = await ctx.fs(os.stat, m["path"], wait=15)
+            except OSError as e:
+                raise HTTPException(404, "That file can't be read right now.") from e
+            now_there = (st.st_size, st.st_mtime)
         # the phone may ask twice when it did not hear the answer
         same = db.one("SELECT * FROM offline WHERE user_id=? AND media_id=? AND height=? AND codec=? AND audio IS ? AND state<>'failed'",
                       (uid, m["id"], body.height, codec, audio))
-        if same and (body.height or (same["size"], same["mtime"]) == (m["size"], m["mtime"])):
+        if same and (body.height or (same["size"], same["mtime"]) == now_there):
             return view(same)
         if db.one("SELECT COUNT(*) AS n FROM offline WHERE user_id=?", (uid,))["n"] >= PER_USER:
             raise HTTPException(429, "You have many downloads waiting. Fetch or remove some first.")
         jid, now = secrets.token_hex(16), time.time()
         db.insert("offline", id=jid, user_id=uid, media_id=m["id"], height=body.height, codec=codec, audio=audio, created=now, updated=now,
-                  **({"state": "waiting"} if body.height else {"state": "ready", "size": m["size"], "mtime": m["mtime"]}))
+                  **({"state": "waiting"} if body.height else {"state": "ready", "size": now_there[0], "mtime": now_there[1]}))
         off.wake()
         return view(find(jid, request))
 
@@ -277,11 +311,13 @@ def register(app: FastAPI, ctx: Ctx, off: Offline) -> None:
         db.x("UPDATE offline SET updated=? WHERE id=?", (time.time(), jid))
         if not j["height"]:
             m, _info = media(j["media_id"])
-            if (m["size"], m["mtime"]) != (j["size"], j["mtime"]):
+            try:
+                # the file itself is asked: the library may not have noticed yet
+                return await stream_file(ctx, m["path"], rng, (j["size"], j["mtime"]))
+            except FileReplaced:
                 # half of the old file and half of the new one would play nowhere
                 db.x("DELETE FROM offline WHERE id=?", (jid,))
-                raise HTTPException(404, "The file was replaced by another one.")
-            return await stream_file(ctx, m["path"], rng)
+                raise HTTPException(404, "The file was replaced by another one.") from None
         return await stream_file(ctx, str(off.file(jid)), rng)
 
     @app.delete("/api/offline/{jid}")

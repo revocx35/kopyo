@@ -69,7 +69,8 @@ def test_original(admin, film, ctx):
     assert j["state"] == "ready" and j["size"] == len(data)
     assert admin.get(f"/api/offline/{j['id']}/file", headers={"Range": "bytes=500-"}).content == data[500:]
     # another file took its place: the rest of it would not fit to what the phone has
-    ctx.db.x("UPDATE media SET mtime=mtime+5 WHERE id=?", (film,))
+    with open(path, "wb") as f:                                              # as long as the old one, and not scanned yet
+        f.write(data[::-1])
     assert admin.get(f"/api/offline/{j['id']}/file", headers={"Range": "bytes=500-"}).status_code == 404
     k = admin.post("/api/offline", json={"media_id": film}).json()
     assert k["id"] != j["id"] and os.path.exists(path)
@@ -109,7 +110,7 @@ def test_no_room_waits_and_old_copies_go(admin, film, app, ctx, monkeypatch):
 
 def test_cancel_and_failure(admin, film, app, ctx, monkeypatch):
     off = app.state.offline
-    monkeypatch.setattr(off, "_give_way", lambda: True)              # it stands still, so there is time to cancel
+    monkeypatch.setattr(off, "_give_way", lambda gpu: True)          # it stands still, so there is time to cancel
     j = admin.post("/api/offline", json={"media_id": film, "height": 360}).json()
     for _ in range(200):
         if off.proc:
@@ -139,14 +140,65 @@ def test_gpu_failure_falls_back_to_cpu(admin, film, app):
 
 
 def test_live_viewers_come_first(admin, film, app, ctx):
-    off = app.state.offline
-    assert not off._give_way()
+    off, cpu, chip = app.state.offline, Gpu(), Gpu("vaapi", "", "x")
+    assert not off._give_way(cpu)
     p = admin.post("/api/play", json={"media_id": film, "caps": []}).json()
-    assert p["mode"] == "transcode" and off._give_way()              # no GPU: always
-    app.state.player.gpu = Gpu("vaapi", "", "x")
-    assert not off._give_way()
+    assert p["mode"] == "transcode" and off._give_way(cpu)           # on the processor: always
+    assert not off._give_way(chip)
     ctx.cfg.playback.max_transcodes = 1
-    assert off._give_way()
+    assert off._give_way(chip)
+
+
+def test_a_job_too_large_for_the_room_does_not_block_the_others(admin, film, ctx, app, monkeypatch):
+    off = app.state.offline
+    need = {h: offline.reserve(transcode.file_size({"duration": 6, "audio": [1]}, h, False)) for h in (720, 360)}
+    monkeypatch.setattr(off, "_fits", lambda size: False)
+    big = admin.post("/api/offline", json={"media_id": film, "height": 720}).json()
+    small = admin.post("/api/offline", json={"media_id": film, "height": 360}).json()
+    monkeypatch.setattr(off, "_fits", lambda size: size < need[720] / 2)         # it waits, the other one goes first
+    admin.portal.call(off._wake.set)
+    assert finish(admin, small["id"])["state"] == "ready"
+    assert admin.get(f"/api/offline/{big['id']}").json()["state"] == "waiting"
+    monkeypatch.setattr(offline.Offline, "room", property(lambda self: need[360] * 2))       # and now it can never fit
+    admin.portal.call(off._wake.set)
+    assert "room" in finish(admin, big["id"])["error"]
+
+
+def test_a_conversion_stops_before_the_disk_is_full(admin, film, app, monkeypatch):
+    off = app.state.offline
+    monkeypatch.setattr(off, "_overflows", lambda: True)
+    j = admin.post("/api/offline", json={"media_id": film, "height": 720}).json()
+    assert finish(admin, j["id"])["error"] == offline.NO_ROOM and list(off.root.iterdir()) == []
+
+
+def test_a_waiting_job_nobody_asks_for_goes(admin, film, app, ctx, monkeypatch):
+    off = app.state.offline
+    monkeypatch.setattr(off, "_fits", lambda size: False)
+    a = admin.post("/api/offline", json={"media_id": film, "height": 360}).json()["id"]
+    ctx.db.x("UPDATE offline SET updated=?", (time.time() - offline.KEEP_S + 60,))
+    admin.get("/api/offline")                                                  # the phone still wants it
+    assert ctx.db.one("SELECT updated FROM offline WHERE id=?", (a,))["updated"] > time.time() - 60
+    ctx.db.x("UPDATE offline SET updated=?", (time.time() - offline.KEEP_S - 60,))
+    off.sweep()
+    assert admin.get(f"/api/offline/{a}").status_code == 404
+
+
+def test_an_old_place_never_undoes_unwatched(admin, film, app, ctx):
+    long_ago = time.time() - 9 * 86400
+    ctx.db.x("UPDATE media SET duration=7200 WHERE id=?", (film,))
+    key = "tt0000001"
+    admin.post("/api/watched", json={"key": key, "watched": True})
+    admin.post("/api/watched", json={"key": key, "watched": False})
+    admin.post("/api/progress", json={"media_id": film, "position": 600, "at": long_ago})
+    assert admin.get(f"/api/titles/{key}").json()["position"] == 0
+    admin.post("/api/progress", json={"media_id": film, "position": 700})
+    assert admin.get(f"/api/titles/{key}").json()["position"] == 700
+
+
+def test_every_server_has_a_name_of_its_own(admin, client):
+    a = admin.get("/api/session").json()["server"]
+    assert len(a) == 32 and a == admin.get("/api/session").json()["server"]
+    assert "server" not in client().get("/api/session").json()
 
 
 def test_choices_and_command():
@@ -157,5 +209,6 @@ def test_choices_and_command():
     assert sizes[720, "hevc"] < sizes[720, "h264"] < 3 * 10 ** 9
     assert [x["height"] for x in offline.choices(info, 2 * 10 ** 9, Gpu(), 10 ** 12)] == [480, 360]       # small enough already
     assert offline.choices(info, 60 * 10 ** 9, Gpu(), 10 ** 9) == [{"height": 360, "codec": "h264", "size": transcode.file_size(info, 360, False)}]
+    assert offline.choices(info | {"duration": 0}, 60 * 10 ** 9, Gpu(), 10 ** 12) == []          # no telling how large it gets
     cmd = " ".join(transcode.file_command("ffmpeg", "/a.mkv", info, 720, True, 1, "/o.mp4", Gpu("vaapi", "/dev/dri/renderD128", "x")))
     assert "hevc_vaapi -profile:v main -tag:v hvc1" in cmd and "tonemap_vaapi" in cmd and "w=1280:h=534" in cmd and "+faststart" in cmd

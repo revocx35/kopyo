@@ -6,6 +6,7 @@ import base64
 import io
 import ipaddress
 import logging
+import secrets
 import sqlite3
 import time
 from typing import Literal
@@ -90,6 +91,10 @@ def register(app: FastAPI, ctx: Ctx) -> None:
     def user_count() -> int:
         return int(db.one("SELECT COUNT(*) AS n FROM users")["n"])
 
+    # who this server is, whatever address it is reached at: apps keep what belongs to it apart from other servers' things
+    db.x("INSERT OR IGNORE INTO facts (key, value) VALUES ('server', ?)", (secrets.token_hex(16),))
+    server_id = db.one("SELECT value FROM facts WHERE key='server'")["value"]
+
     @app.get("/api/session")
     async def session(request: Request):
         s = sessions.get(request.cookies.get(security.COOKIE))
@@ -99,7 +104,7 @@ def register(app: FastAPI, ctx: Ctx) -> None:
             out["setup_problem"] = setup_problem(request)
         if s and not s.pending_totp:
             db.x("UPDATE users SET last_seen=? WHERE id=?", (time.time(), s.user["id"]))
-            out |= {"csrf": s.csrf, "user": public_user(s.user), "version": ctx.settings.version}
+            out |= {"csrf": s.csrf, "user": public_user(s.user), "version": ctx.settings.version, "server": server_id}
         return out
 
     @app.post("/api/setup")

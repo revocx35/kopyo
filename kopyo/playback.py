@@ -292,15 +292,23 @@ def part_of(rng: str, size: int) -> tuple[int, int, int]:
     return first, last, 206
 
 
-async def stream_file(ctx: Ctx, path: str, rng: str) -> StreamingResponse:
-    """A media file with single byte ranges, read in the media threads: a share that hangs stalls this video only."""
+class FileReplaced(Exception):
+    """Another file is at this path now."""
+
+
+async def stream_file(ctx: Ctx, path: str, rng: str, same: tuple[int, float] | None = None) -> StreamingResponse:
+    """A media file with single byte ranges, read in the media threads: a share that hangs stalls this video only.
+    With `same` (size, mtime) only that very file is sent, else FileReplaced."""
     try:
         keep = ctx.opened(path)
         fd = await keep.__aenter__()
     except OSError as e:
         raise HTTPException(404, "That file can't be read right now.") from e
     try:
-        size = (await ctx.fs(os.fstat, fd, wait=15)).st_size
+        st = await ctx.fs(os.fstat, fd, wait=15)
+        size = st.st_size
+        if same and (size != same[0] or abs(st.st_mtime - same[1]) >= 2):            # shares round the time, like in library.py
+            raise FileReplaced
         first, last, code = part_of(rng, size)
     except BaseException:
         await keep.__aexit__(None, None, None)
