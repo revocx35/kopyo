@@ -57,6 +57,10 @@ Put a reverse proxy with a real certificate in front and set `KOPYO_TRUSTED_PROX
 
 There is no separate app. The page works on phones and can be added to the home screen.
 
+## Samsung TV
+
+There is an app for Samsung TVs from 2022 on, made for the remote control: [tizen/README.md](tizen/README.md). Other TVs with a browser can open `https://<your server>/tv`.
+
 ## Settings in `.env`
 
 All of them are in [.env.example](.env.example) with a short explanation. Everything else is set in the app.

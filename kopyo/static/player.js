@@ -1,12 +1,13 @@
 // The player. Times on screen are the film's own: `offset` (where the server started this stream) + the video's clock.
-import { act, api, button, clock, dots, fill, get, h, ico, language, post, saves, settled, toast } from './ui.js';
+import { TV, act, api, button, clock, dots, fill, get, h, ico, language, post, saves, settled, toast } from './ui.js';
 
 const TYPES = { h264: 'avc1.640029', hevc: 'hvc1.1.6.L120.90', hevc10: 'hvc1.2.4.L153.B0', av1: 'av01.0.08M.08', av110: 'av01.0.12M.10', vp9: 'vp09.00.40.08', vp910: 'vp09.02.41.10', ac3: 'ac-3', eac3: 'ec-3', opus: 'opus', flac: 'fLaC' };
 function caps() {
   const v = document.createElement('video'), ms = window.ManagedMediaSource || window.MediaSource, ok = t => ms ? ms.isTypeSupported(t) : v.canPlayType(t) !== '';
   const out = Object.entries(TYPES).filter(([k, c]) => ok(`${/ac3|opus|flac/.test(k) ? 'audio' : 'video'}/mp4; codecs="${c}"`)).map(([k]) => k);
   if (v.canPlayType('audio/mpeg')) out.push('mp3');
-  if (matchMedia('(dynamic-range: high)').matches) out.push('hdr');
+  // older TVs do not know the question: there the app on the TV answers it (tv.js)
+  if (matchMedia('(dynamic-range: high)').matches || document.documentElement.hasAttribute('data-hdr')) out.push('hdr');
   return out;
 }
 const store = { get(k, d) { try { const v = localStorage.getItem('kopyo.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem('kopyo.' + k, JSON.stringify(v)); } catch { /* private mode */ } } };
@@ -72,7 +73,8 @@ export async function play(view, id, back) {
       const Hls = await loadHls();
       if (!same(mine)) return;
       if (Hls.isSupported()) {
-        hls = new Hls({ enableWorker: false, startPosition: inside, maxBufferLength: 40, maxMaxBufferLength: 60, backBufferLength: 60, manifestLoadingMaxRetry: 3, fragLoadingMaxRetry: 5 });
+        hls = new Hls({ enableWorker: false, startPosition: inside, ...(TV ? { maxBufferLength: 16, maxMaxBufferLength: 30, backBufferLength: 8 } : { maxBufferLength: 40, maxMaxBufferLength: 60, backBufferLength: 60 }),   // a TV has little memory
+           manifestLoadingMaxRetry: 3, fragLoadingMaxRetry: 5 });
         hls.on(Hls.Events.ERROR, (_e, d) => {
           if (!d.fatal || !same(mine)) return;
           if (d.type === Hls.ErrorTypes.MEDIA_ERROR && tries++ < 2) hls.recoverMediaError(); else again();

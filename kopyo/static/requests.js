@@ -1,5 +1,5 @@
 // Requests: the way a download takes, and the buttons that start, follow and stop one.
-import { act, ask, button, del, dialog, get, h, me, plural, post, span, speed, toast } from './ui.js';
+import { TV, act, ask, button, del, dialog, get, h, me, plural, post, span, speed, toast } from './ui.js';
 import { giveToAdm } from './adm.js';
 import { STATE, code, isShow, link, open } from './cards.js';
 
@@ -17,9 +17,10 @@ export function status(r) {
 export const seasonsText = r => isShow(r) && r.seasons.length ? (r.seasons.length === 1 ? `Season ${r.seasons[0]}` : r.seasons.length > 1 && r.seasons.at(-1) - r.seasons[0] === r.seasons.length - 1 ? `Seasons ${r.seasons[0]} to ${r.seasons.at(-1)}` : `Seasons ${r.seasons.join(', ')}`) : '';
 export function requestButtons(r, changed) {
   const go = (label, fn, cls = '') => button(label, b => act(b, async () => { await fn(); await changed(); }), cls);
+  const admin = me.user.role === 'admin' && !TV;              // choosing an agent is nothing for a remote control
   if (open(r)) {
-    return h('.line', me.user.role === 'admin' && r.state === 'adm' && !r.direct && go('Take back from ADM', () => post(`/api/admin/requests/${r.id}/back`)),
-      me.user.role === 'admin' && ['searching', 'downloading', 'importing'].includes(r.state) && button('Give to ADM', b => giveToAdm(r, changed, b)),
+    return h('.line', admin && r.state === 'adm' && !r.direct && go('Take back from ADM', () => post(`/api/admin/requests/${r.id}/back`)),
+      admin && ['searching', 'downloading', 'importing'].includes(r.state) && button('Give to ADM', b => giveToAdm(r, changed, b)),
       button('Cancel', async b => { if (await ask(`Cancel ${r.title}?`, 'The unfinished download is removed.', 'Cancel download')) act(b, async () => { await del(`/api/requests/${r.id}`); await changed(); }); }, 'quiet'));
   }
   return h('.line', r.state !== 'done' && go('Try again', () => post(`/api/requests/${r.id}/retry`)), go('Remove from list', () => del(`/api/requests/${r.id}`), 'quiet'));

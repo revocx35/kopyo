@@ -1,5 +1,7 @@
 // Small building blocks. Everything on screen is made with h(): text always becomes a text node, never HTML.
 const NS = 'http://www.w3.org/2000/svg';
+// tv.html: the same screens for a television (tv.js moves the focus, tv.css is its only stylesheet)
+export const TV = document.documentElement.hasAttribute('data-tv');
 const SHAPES = {
   play: '<path d="M7 4.5v15l12-7.5z" fill="currentColor"/>', pause: '<path d="M8 5v14M16 5v14" stroke-width="3.5"/>',
   down: '<path d="M12 4v11m-5-4.5 5 5 5-5M5 20h14"/>', search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
