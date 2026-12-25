@@ -12,13 +12,19 @@ BIG = {"index": 0, "codec": "hevc", "bits": 10, "pix_fmt": "yuv420p10le", "width
 SOUND = {"index": 1, "codec": "eac3", "channels": 6, "default": True, "lang": "en", "title": ""}
 
 
-@pytest.fixture()
-def film(library, media, admin, tmp_path):
-    """Large for its length, so that smaller copies are worth it."""
-    big = tmp_path / "big.mkv"
+@pytest.fixture(scope="module")
+def big(tmp_path_factory):
+    """Made once: it is 90 MB, and /tmp may be memory. Large for its length, so that smaller copies are worth it."""
+    big = tmp_path_factory.mktemp("big") / "big.mkv"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24:d=6,noise=alls=60:allf=t", "-f", "lavfi", "-i", "sine=440:d=6",
                     "-f", "lavfi", "-i", "sine=880:d=6", "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", str(big)], check=True)
+    yield big
+    big.unlink()
+
+
+@pytest.fixture()
+def film(library, media, admin, big):
     media("movies/The Long Test (2014)/movie.mkv", big)
     library.scan()
     return admin.get("/api/titles/tt0000001").json()["next"]["media_id"]

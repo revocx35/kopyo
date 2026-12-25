@@ -1,6 +1,7 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "tests"]
+tmp_path_retention_policy = "failed"      # the videos of passed tests would pile up, in memory where /tmp is one
 
 [tool.ruff]
 line-length = 130
