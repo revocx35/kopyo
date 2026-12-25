@@ -13,9 +13,11 @@
   // Only https: the password goes this way, and the browser keeps Kopyo's cookie for nothing else.
   function clean(text) {
     text = text.trim();
+    if (!text) return '';
     if (!/^[a-z]+:\/\//i.test(text)) text = 'https://' + text;
     try { var u = new URL(text); return u.protocol === 'https:' && u.hostname && !u.username ? u.origin : ''; } catch (e) { return ''; }
   }
+  var fixed = clean(window.KOPYO_SERVER || '');        // a package made for one server opens no other
   function check(server) {
     return new Promise(function (ok, no) {
       var late = setTimeout(function () { no(new Error('late')); }, 9000);
@@ -25,7 +27,7 @@
       }).catch(function (e) { clearTimeout(late); no(e); });
     });
   }
-  function ask(text) { say.textContent = text; form.hidden = false; go.focus(); }
+  function ask(text) { say.textContent = text; form.hidden = false; form.classList.toggle('fixed', !!fixed); go.textContent = fixed ? 'Try again' : 'Connect'; go.focus(); }
   function connect(server, tries) {
     form.hidden = true;
     say.textContent = 'Connecting';
@@ -42,12 +44,12 @@
 
   form.addEventListener('submit', function (e) {
     e.preventDefault();
-    var server = clean(input.value);
+    var server = fixed || clean(input.value);
     if (server) connect(server, 0); else ask('That is not an address Kopyo can use. It starts with https://');
   });
   document.addEventListener('keydown', function (e) {
     if (e.keyCode === 10009) { e.preventDefault(); if (document.activeElement === input) go.focus(); else exit(); }
-    if (e.keyCode === 38) { e.preventDefault(); input.focus(); }
+    if (e.keyCode === 38 && !fixed) { e.preventDefault(); input.focus(); }
     if (e.keyCode === 40 || e.keyCode === 65376) { e.preventDefault(); go.focus(); }
     if (e.keyCode === 65385) go.focus();
   });
@@ -56,7 +58,7 @@
     var opened = '';
     try { opened = sessionStorage.getItem('opened'); sessionStorage.removeItem('opened'); } catch (e) { /* start as usual */ }
     if (opened) { exit(); return; }
-    var server = saved() || clean(window.KOPYO_SERVER || '') || '';
+    var server = fixed || saved();
     input.value = server;
     if (server) connect(server, 3); else ask('Where is your Kopyo?');
   }

@@ -21,6 +21,6 @@ Keep the certificate: an update must be signed with the same one, or the app has
 | Arrows | move | left and right: 10 seconds, up and down: the controls |
 | OK | open | pause, or press the chosen button |
 | Back | one step back | hide the controls, then leave |
-| Play/Pause | play the chosen title | pause |
+| Play/Pause | play the chosen title, never download it | pause |
 
 Admin settings are not on the TV. Use the page on a computer or phone.

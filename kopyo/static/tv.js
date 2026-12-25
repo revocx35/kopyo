@@ -14,7 +14,7 @@ const NAMES = { MediaPlay: 'play', MediaPause: 'pause', MediaPlayPause: 'toggle'
 // -- what can have the focus ----------------------------------------------------------------------------------------
 const CAN = 'a[href],button,input,select,textarea,[role=slider]', NOT = '.turn,a.cap,.brand,.wipe,.vol,.mute,.peek .round';
 const isText = el => el.matches('textarea,input:not([type=checkbox]):not([type=radio]):not([type=range])');
-const player = () => document.body.dataset.view === 'play' ? app.querySelector('.player') : null;
+const player = () => document.body.dataset.view === 'play' && app.querySelector('.player video')?.parentNode || null;       // not the empty one shown while it loads
 const scope = () => [...document.querySelectorAll('dialog[open]')].pop() || player()?.querySelector('.oops:not([hidden])') || player()?.querySelector('.menu') || document.body;
 const usable = el => !!el && el.isConnected && !el.disabled && !el.closest('[hidden]') && el.getClientRects().length > 0;
 const all = (root = scope()) => [...root.querySelectorAll(CAN)].filter(el => !el.matches(NOT) && usable(el));
@@ -26,10 +26,10 @@ let last = null, untouched = true, entry = 0, firstEntry = 0;
 const places = new Map();                       // per entry of the history: what had the focus, for coming back
 
 // Screens rebuild parts of themselves every few seconds. Enough about an element to find the one that took its place.
-const words = el => (el.getAttribute('aria-label') || el.textContent || el.name || '').trim().slice(0, 60);
+const words = el => (el.getAttribute('aria-label') || el.textContent || el.name || '').trim().slice(0, 60).replace(/\d+%/, '%').replace(/^Mark as watched$/, 'Watched').replace(' not watched', ' watched');
 function describe(el) {
   const tile = el.closest('.tile'), shelf = el.closest('.shelf');
-  return { tag: el.tagName, words: words(el), key: tile?.dataset.key, shelf: shelf?.querySelector('h2')?.textContent, at: all().indexOf(el), group: el.parentElement?.className };
+  return { tag: el.tagName, words: words(el), key: tile?.dataset.key, shelf: shelf?.querySelector('h2')?.textContent, group: el.parentElement?.className };
 }
 function find(d) {
   const list = all();
@@ -37,8 +37,8 @@ function find(d) {
     const same = list.filter(el => el.closest('.tile')?.dataset.key === d.key);
     return same.find(el => el.closest('.shelf')?.querySelector('h2')?.textContent === d.shelf) || same[0] || null;
   }
-  const near = list.filter(el => el.tagName === d.tag && el.parentElement?.className === d.group);
-  return near.find(el => words(el) === d.words) || (near.includes(list[d.at]) ? list[d.at] : near[0]) || null;
+  // only the same thing: what merely stands in its place may do something else (Cancel becomes Try again)
+  return list.find(el => el.tagName === d.tag && el.parentElement?.className === d.group && words(el) === d.words) || null;
 }
 // Where to begin on a screen. `null` while it is still empty.
 function first() {
@@ -58,7 +58,7 @@ function focus(el, slow) {
 // -- keeping the focus in view -----------------------------------------------------------------------------------------
 const glide = (el, by, slow) => el.scrollTo({ ...by, behavior: slow ? 'auto' : 'smooth' });
 function reveal(el, held) {
-  if (player()) return;
+  if (player()) { if (el.closest('.menu')) el.scrollIntoView({ block: 'nearest' }); return; }
   const strip = el.closest('.strip'), shelf = el.closest('.shelf'), b = el.getBoundingClientRect();
   if (strip) { const c = (el.closest('.tile') || el).getBoundingClientRect(); glide(strip, { left: Math.max(0, strip.scrollLeft + c.left - strip.getBoundingClientRect().left - parseFloat(getComputedStyle(strip).paddingLeft)) }, held); }
   const box = el.closest('dialog,.picker,.seas');
@@ -144,20 +144,24 @@ function press(el) {
 
 // -- back ------------------------------------------------------------------------------------------------------------------
 let leaving = false;
+// Without Tizen's functions: step by step back to the TV app's own first page, which ends the app. How many steps that takes
+// the browser does not say (its count includes the ones ahead), and after a long evening it has forgotten the first ones.
+addEventListener('popstate', e => { if (leaving) { e.stopImmediatePropagation(); history.back(); } });
+addEventListener('hashchange', e => { if (leaving) e.stopImmediatePropagation(); });
 async function quit() {
   if (leaving) return;
-  leaving = true;
   await Promise.race([Promise.allSettled([...saves]), new Promise(ok => { setTimeout(ok, 1500); })]);
-  leaving = false;
-  // Without Tizen's functions: back to the TV app's own first page, which ends the app. After a long evening the browser has forgotten it.
-  try { tizen.application.getCurrentApplication().exit(); } catch { history.go(1 - history.length); setTimeout(() => toast('Hold the Back button to close Kopyo'), 1500); }
+  try { tizen.application.getCurrentApplication().exit(); return; } catch { /* a page from a server may not */ }
+  leaving = true;
+  history.back();
+  setTimeout(() => { leaving = false; dispatchEvent(new Event('kopyo:redraw')); toast('Hold the Back button to close Kopyo'); }, 3000);
 }
 function back() {
   const open = [...document.querySelectorAll('dialog[open]')].pop();
   if (open) return open.close();
-  const view = document.body.dataset.view, here = current();
+  const view = document.body.dataset.view === 'gate' ? 'gate' : (location.hash || '#/home').split('/')[1], here = current();       // where we are going counts, also while it loads
   if (view === 'home' && here?.closest('.shelf')) return focus(first());
-  if (view !== 'home' && view !== 'gate' && entry !== firstEntry) return history.back();
+  if (view !== 'home' && view !== 'gate' && history.state?.n !== firstEntry) return history.back();
   if (view !== 'home' && view !== 'gate') { location.hash = '#/home'; return undefined; }
   const d = dialog('Leave Kopyo?', h('.formend', button('Leave', () => { d.close(); quit(); }, 'pri'), button('Stay', () => d.close(), 'quiet')));
   return focus(first());
@@ -176,8 +180,12 @@ function rest() {
 function watch(root, key, held) {
   const menu = root.querySelector('.menu'), oops = root.querySelector('.oops:not([hidden])'), idle = root.classList.contains('idle'), at = current(), track = root.querySelector('.track'), video = root.querySelector('video');
   if (oops) { if (key === 'back') history.back(); else if (key === 'ok') press(at || first()); else move(key); return; }
-  if (menu) {
-    if (key === 'back') { type('Escape'); show(root); } else if (key === 'ok') { press(at); if (root.querySelector('.menu') && !current()) focus(first()); } else if (/left|right|up|down/.test(key)) move(key, held);
+  if (menu && /^(back|ok|left|right|up|down)$/.test(key)) {
+    if (key === 'back') { type('Escape'); show(root); } else if (key === 'ok') {
+      const was = at && describe(at);           // the menu is drawn again: stay on the same button, to press it once more
+      press(at);
+      if (root.querySelector('.menu')) focus(was && find(was) || current() || first());
+    } else move(key, held);
     rest();
     return;
   }
@@ -222,8 +230,11 @@ addEventListener('keydown', e => {
   moved = Date.now();
   const root = player();
   if (root && !document.querySelector('dialog[open]')) watch(root, key, e.repeat);
-  else if (arrow) move(key, e.repeat); else if (key === 'ok') press(current()); else if (key === 'back') back();
-  else if (key === 'play' || key === 'toggle') { const go = current()?.closest('.duo-tile')?.querySelector('.face') || app.querySelector('.info .acts .btn.pri'); go?.click(); }
+  else if (arrow) move(key, e.repeat); else if (key === 'ok') { if (Date.now() - shifted > 700) press(current()); } else if (key === 'back') back();
+  else if (key === 'play' || key === 'toggle') {             // plays what is chosen, opens a poster, and never starts a download
+    const at = current(), go = at?.closest('.tile') || at?.matches('.ep') ? at : at?.closest('.info') && app.querySelector('.info .acts .watch');
+    go?.click();
+  }
 }, true);
 addEventListener('keyup', e => { if (KEYS[e.keyCode] === 'ok' && !typing) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
 
@@ -242,7 +253,7 @@ addEventListener('kopyo:shown', e => {
 });
 
 // Whatever took the focus away (a rebuilt row, a closed dialog, a button that is busy), give it back.
-let waited = 0;
+let waited = 0, shifted = 0;
 setInterval(() => {
   if (typing && !typing.isConnected) typing = null;
   if (player() && scope() === document.body || typing) return;
@@ -253,7 +264,8 @@ setInterval(() => {
     return;
   }
   if (document.activeElement?.disabled && waited++ < 40) return;
-  const to = last && scope() === document.body && find(last) || first() || (scope() === document.body ? app.querySelector('.tabs [aria-current]') || all()[0] : null);
+  const same = last && scope() === document.body && find(last), to = same || first() || (scope() === document.body ? app.querySelector('.tabs [aria-current]') || all()[0] : null);
+  if (!same && !untouched && scope() === document.body) shifted = Date.now();         // an OK on its way was meant for something else
   focus(to, true);
 }, 200);
 

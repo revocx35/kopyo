@@ -99,7 +99,7 @@ function gate(heading, text, fields, label, submit, extra) {
     i.replaceWith(wrap); wrap.append(i, eye);
   }
   fill(app, h('main.gate', form));
-  form.querySelector('input')?.focus();
+  if (!TV) form.querySelector('input')?.focus();           // there the keyboard would open at once
 }
 const NAME = { autocomplete: 'username', autocapitalize: 'none', maxlength: 64, required: true };
 

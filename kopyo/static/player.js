@@ -26,7 +26,7 @@ export async function play(view, id, back) {
   let quality = store.get('quality', 0), audio = null, cues = [], sub = null, delay = 0, dragging = null, over = false, leaving = false, menu = null, watched = 0;
   let pending = 0;                                                // the wave whose new stream is on its way
   let run = true, hold = false;                                   // run: it should be playing; hold: we stopped the old picture ourselves
-  video.volume = store.get('volume', 1); video.muted = store.get('muted', false);
+  if (!TV) { video.volume = store.get('volume', 1); video.muted = store.get('muted', false); }       // a TV has its own
 
   const now = () => target ?? Math.min(dur || Infinity, offset + video.currentTime);
   // -- screen
