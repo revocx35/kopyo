@@ -55,7 +55,7 @@ Put a reverse proxy with a real certificate in front and set `KOPYO_TRUSTED_PROX
 
 ## Phones
 
-There is no separate app. The page works on phones and can be added to the home screen.
+The page works on phones and can be added to the home screen. For Android there is also a native app, [kopyo_android](https://github.com/revocx35/kopyo_android). It downloads films and episodes for watching without a connection: the original file, or a smaller copy that Kopyo makes first (1080p, 720p, 480p or 360p). Admin → Playback sets how much room these copies may use while phones fetch them.
 
 ## Settings in `.env`
 
