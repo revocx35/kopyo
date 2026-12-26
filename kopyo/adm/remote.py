@@ -17,6 +17,7 @@ from ..net import RemoteError, body_of
 from .config import AGENTS, MODEL_RE, Telerouter
 
 log = logging.getLogger("kopyo.adm.remote")
+MODELS_MAX = 3000         # per agent, as in telerouter: Hermes offers hundreds, and one cut off here can't be found by searching
 
 
 def _ssl(ca_pem: str) -> ssl.SSLContext:
@@ -48,7 +49,7 @@ def offered(machines: object) -> list[dict]:
             problem = "telerouter can't reach it now"
         out.append({"id": mid, "name": " ".join(str(m.get("name") or mid).split())[:64], "kind": kind, "problem": problem,
                     "agent": AGENTS.get(kind, "") or " ".join(kind.split())[:32], "default_model": default if MODEL_RE.match(default) else "",
-                    "models": [x for x in models if isinstance(x, str) and x and MODEL_RE.match(x)][:100] if isinstance(models, list) else []})
+                    "models": [x for x in models if isinstance(x, str) and x and MODEL_RE.match(x)][:MODELS_MAX] if isinstance(models, list) else []})
     return out
 
 

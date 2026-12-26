@@ -367,8 +367,9 @@ def test_default_model_for_telerouter(rig, admin):
     assert rig.tele.created[0]["model"] == "sonnet"
 
 
+MANY = [f"explabs:m{n}" for n in range(400)]           # what Hermes offers can be hundreds: none may be cut off
 FLEET = [{"id": "h1", "name": "hermes", "agent_kind": "hermes", "state": "ready", "supports_mcp_servers": True,
-          "models": ["deepseek:flash", "bad name"], "default_model": "deepseek:flash"},
+          "models": ["deepseek:flash", "bad name", *MANY], "default_model": "deepseek:flash"},
          {"id": "c1", "name": "claude", "agent_kind": "claude", "state": "ready", "supports_mcp_servers": True, "models": ["opus"], "default_model": ""},
          {"id": "x1", "name": "codex", "agent_kind": "codex", "state": "offline", "supports_mcp_servers": True, "models": [], "default_model": ""},
          {"id": "../x", "name": "odd"}, "nonsense"]
@@ -380,7 +381,7 @@ def test_telerouters_agents_can_be_chosen(rig, admin):
     runners = {x["id"]: x for x in admin.get("/api/admin/adm").json()["runners"]}
     assert list(runners) == ["telerouter", "tr:h1", "tr:x1"]               # the plain one stays Claude Code, as before
     assert runners["telerouter"]["label"] == "Claude Code (through telerouter)" and runners["telerouter"]["models"] == ["opus"]
-    assert runners["tr:h1"]["models"] == ["deepseek:flash"] and "reach" in runners["tr:x1"]["problem"]
+    assert runners["tr:h1"]["models"] == ["deepseek:flash", *MANY] and "reach" in runners["tr:x1"]["problem"]
     r = rig.ask()
     rig.turn()
     give = lambda **b: admin.post(f"/api/admin/requests/{r['id']}/adm", json=b)
