@@ -1,5 +1,5 @@
 // Start, sign-in, and which screen is shown. Screens return {el, stop?}; `view` gives them timers that end with them.
-import { api, button, dimRoom, enter, field, fill, get, h, ico, me, plainRoom, post, toast, values } from './ui.js';
+import { TV, api, button, dimRoom, enter, field, fill, get, h, ico, me, plainRoom, post, toast, values } from './ui.js';
 import { ghosts, forgetPlaces } from './cards.js';
 import { home } from './home.js';
 import { browse, discover } from './browse.js';
@@ -16,7 +16,7 @@ function topbar(at) {
   const u = me.user, find = () => { if (location.hash === '#/discover/search') document.querySelector('.search input')?.focus(); };
   return [h('header.top', h('a.brand', { href: '#/home', 'aria-label': 'Kopyo home' }, 'kopyo'), h('.side', h('a.round', { href: '#/discover/search', 'aria-label': 'Search', title: 'Search', onclick: find }, ico('search')),
     h('a.me', { href: '#/account', title: 'Your account', 'aria-label': `Your account, ${u.username}`, 'aria-current': at === 'account' && 'page' }, h('i.av', u.username[0]), h('span', u.username)))),
-  h('nav.tabs', { 'aria-label': 'Main' }, TABS.filter(([k]) => k !== 'admin' || u.role === 'admin').map(([k, t, i]) => h('a', { href: '#/' + k, 'aria-current': k === at && 'page', onclick: () => { if (location.hash === '#/' + k) scrollTo({ top: 0, behavior: 'smooth' }); } }, ico(i), h('span', t))))];
+  h('nav.tabs', { 'aria-label': 'Main' }, TABS.filter(([k]) => k !== 'admin' || u.role === 'admin' && !TV).map(([k, t, i]) => h('a', { href: '#/' + k, 'aria-current': k === at && 'page', onclick: () => { if (location.hash === '#/' + k) scrollTo({ top: 0, behavior: 'smooth' }); } }, ico(i), h('span', t))))];
 }
 
 const SCREENS = {
@@ -39,7 +39,7 @@ addEventListener('scroll', () => {
 async function draw() {
   if (!me.user) return;
   const mine = ++drawing, [, name = 'home', arg = ''] = (location.hash || '#/home').split('/');
-  const go = Object.hasOwn(SCREENS, name) && !(['admin', 'agents'].includes(name) && me.user.role !== 'admin') ? name : 'home';
+  const go = Object.hasOwn(SCREENS, name) && !(['admin', 'agents'].includes(name) && (TV || me.user.role !== 'admin')) ? name : 'home';
   if (entry && shown?.ready) heights.set(entry, scrollY);
   const back = heights.has(history.state?.n);
   entry = history.state?.n || ++serial;
@@ -74,6 +74,7 @@ async function draw() {
   dispatchEvent(new Event('scroll'));
   shown.ready = true;
   view.shown?.();
+  dispatchEvent(new CustomEvent('kopyo:shown', { detail: { entry, back } }));
 }
 addEventListener('keydown', e => {
   if (e.key !== '/' || e.ctrlKey || e.metaKey || !me.user || document.body.dataset.view === 'play' || document.querySelector('dialog[open]') || e.target.closest?.('input,textarea,select')) return;
@@ -98,7 +99,7 @@ function gate(heading, text, fields, label, submit, extra) {
     i.replaceWith(wrap); wrap.append(i, eye);
   }
   fill(app, h('main.gate', form));
-  form.querySelector('input')?.focus();
+  if (!TV) form.querySelector('input')?.focus();           // there the keyboard would open at once
 }
 const NAME = { autocomplete: 'username', autocapitalize: 'none', maxlength: 64, required: true };
 

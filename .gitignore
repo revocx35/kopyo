@@ -8,3 +8,8 @@ __pycache__/
 .ruff_cache/
 /data/
 /dev/
+
+# signed packages belong to one TV
+tizen/dist/
+*.wgt
+*.p12

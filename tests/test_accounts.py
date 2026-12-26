@@ -37,7 +37,7 @@ def test_every_route_is_private_by_default(app, client):
     c = client()
     for r in app.routes:
         path = getattr(r, "path", "")
-        if path in ("/", "/ca.pem", "/manifest.webmanifest", "/static/{name}", "/mcp") or path.startswith("/upload"):
+        if path in ("/", "/tv", "/ca.pem", "/manifest.webmanifest", "/static/{name}", "/mcp") or path.startswith("/upload"):
             continue
         for m in r.methods - {"HEAD", "OPTIONS"}:
             code = c.request(m, path.replace("{", "").replace("}", "")).status_code

@@ -1,5 +1,5 @@
 // Home: a featured title that fills the room, and below it the library in rows.
-import { act, art, button, fill, get, h, me, post, settled, span } from './ui.js';
+import { TV, act, art, button, fill, get, h, me, post, settled, span } from './ui.js';
 import { STATE, arrows, canHover, code, ghosts, isShow, link, logo, meta, open, shelf, tile, wide } from './cards.js';
 import { action, route, status } from './requests.js';
 
@@ -88,7 +88,7 @@ export async function home(v) {
 
   if (!d.total && !q.length) {
     v.enter(null);
-    const admin = me.user.role === 'admin';
+    const admin = me.user.role === 'admin' && !TV;
     return fill(el, h('section.hero.none', h('.empty', h('h1', admin ? 'Your library is empty' : 'Nothing here yet'),
       h('p', admin ? 'Choose the folders with your movies and shows, or find something to download.' : 'Find a movie or a show and download it. It appears here when it is ready.'),
       h('.acts', admin && h('a.btn.pri', { href: '#/admin' }, 'Add folders'), h('a.btn' + (admin ? '' : '.pri'), { href: '#/discover' }, 'Discover')))), h('.shelves', more));

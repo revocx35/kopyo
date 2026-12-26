@@ -27,7 +27,7 @@ STATIC = Path(__file__).parent / "static"
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
        "connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 # Everything else needs a signed-in session. New routes are private unless listed here.
-PUBLIC = {"/", "/ca.pem", "/manifest.webmanifest", "/api/health", "/api/session", "/api/setup", "/api/login", "/api/login/totp", "/api/logout"}
+PUBLIC = {"/", "/tv", "/ca.pem", "/manifest.webmanifest", "/api/health", "/api/session", "/api/setup", "/api/login", "/api/login/totp", "/api/logout"}
 MAX_JSON = 256 * 1024
 
 
@@ -75,7 +75,7 @@ class Guard:
                 h["Referrer-Policy"] = "no-referrer"
                 h["Strict-Transport-Security"] = "max-age=31536000"
                 h["Cross-Origin-Opener-Policy"] = "same-origin"
-                h["Cross-Origin-Resource-Policy"] = "same-origin"
+                h.setdefault("Cross-Origin-Resource-Policy", "same-origin")
                 h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
                 if "cache-control" not in h:
                     h["Cache-Control"] = "no-cache" if path.startswith("/static/") else "no-store"
@@ -120,8 +120,11 @@ def create_app(settings: Settings, files: tls.TlsFiles, transport=None) -> FastA
         return JSONResponse({"detail": what}, 422)
 
     @app.get("/api/health")
-    async def health():
-        return {"ok": True}
+    async def health(response: Response):
+        # the TV app is a page of its own and asks here whether the address it was given is a Kopyo
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        response.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+        return {"ok": True, "app": "kopyo"}
 
     accounts.register(app, ctx)
     titles = meta.Meta(ctx)
@@ -164,6 +167,11 @@ def create_app(settings: Settings, files: tls.TlsFiles, transport=None) -> FastA
     @app.get("/")
     async def index():
         return FileResponse(STATIC / "index.html", media_type="text/html")
+
+    @app.get("/tv")
+    async def tv():
+        """The same screens for a television: remote control, big type, and nothing its older browser lacks."""
+        return FileResponse(STATIC / "tv.html", media_type="text/html")
 
     @app.get("/manifest.webmanifest")
     async def manifest():

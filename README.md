@@ -59,6 +59,10 @@ Put a reverse proxy with a real certificate in front and set `KOPYO_TRUSTED_PROX
 
 The page works on phones and can be added to the home screen. For Android there is also a native app, [kopyo_android](https://github.com/revocx35/kopyo_android). It downloads films and episodes for watching without a connection: the original file, or a smaller copy that Kopyo makes first (1080p, 720p, 480p or 360p). Admin → Playback sets how much room these copies may use while phones fetch them.
 
+## Samsung TV
+
+There is an app for Samsung TVs from 2022 on, made for the remote control: [tizen/README.md](tizen/README.md). Other TVs with a browser can open `https://<your server>/tv`.
+
 ## Settings in `.env`
 
 All of them are in [.env.example](.env.example) with a short explanation. Everything else is set in the app.

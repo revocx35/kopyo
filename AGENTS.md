@@ -13,6 +13,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 - `acquire.py` (requests, the state machine), `arr.py` (Radarr, Sonarr, qBittorrent clients).
 - `kopyo/adm/`: the built-in ADM, taken from the stand-alone ADM project. `jobs.py` job loop, `mcp.py` the agents' tools, `api.py` agent endpoints and admin settings, `sshrun.py` agents over SSH, `remote.py` telerouter, `library.py` placing files.
 - `kopyo/static/`: the page. `ui.js` helpers, icons, dialogs and the backdrop, `app.js` router, top bar and sign-in, `cards.js` posters, logos and rows, `home.js`, `browse.js` (Discover and the walls), `title.js`, `requests.js` (asking for titles, download states), `player.js`, `admin.js`, `adm.js` (choosing agent and model). One `app.css`. No build step.
+- The television version, `/tv`: `tv.html`, `tv.js` (moves the focus with a remote control, on top of the same screens), `tv.css` (its only stylesheet), `compat.js` (what Chromium 85 lacks). `tizen/`: the small app for Samsung TVs that opens it, and `build.py` to pack it.
 - `tests/`: `fakes.py` (outside world), `services.py` (fake Radarr/Sonarr/qBittorrent/Jellyfin/telerouter), one file per area.
 - `design/`: the four mockups the owner chose from. Kopyo is built from `2-spotlight.html`; the folder is history.
 
@@ -61,3 +62,6 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - Several agents on one host are several machine entries, each with its own tunnel port (picked when none is given).
 - The Android app is its own repo, `kopyo_android`. It uses the same API with the same cookie and CSRF token: a changed answer or a new screen here must reach it too. The page itself must also work at phone width.
 - `offline.mtime` and `size` pin the original a phone is fetching: when the file is replaced, the rest of it would not fit, so the job ends with a 404 and the phone starts again.
+- **A change to a screen changes the TV too.** Samsung TVs from 2022 run Chromium 85 and never get a newer one: check `/tv` for new classes (they need a rule in `tv.css`), new kinds of controls (`CAN` in `tv.js`), and new browser functions (`compat.js`). No `color-mix`, `inset`, `aspect-ratio`, `:has` or `:focus-visible` in `tv.css`; `test_tv.py` checks that.
+- Testing `/tv`: Chromium snapshot `Linux_x64/782790` is that version. It has no H.264, so use a VP9 file, and its DevTools ignore WebSocket pings (switch keepalive off). The keys are arrows, Enter, and Escape for Back.
+- Tizen's own functions (`tizen`, `webapis`) are not promised to pages that come from a server. What needs them happens in `tizen/app/start.js`, which passes HDR on as `/tv?hdr=1`.

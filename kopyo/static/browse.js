@@ -1,5 +1,5 @@
 // The walls: Discover, and all movies or shows of the library.
-import { button, fill, get, h, ico, plural, select } from './ui.js';
+import { TV, button, fill, get, h, ico, plural, select } from './ui.js';
 import { arrows, canHover, ghosts, tile } from './cards.js';
 
 // A wall of posters below its tools. Pointing at one for a moment gives the room its colours.
@@ -65,7 +65,7 @@ export async function discover(v, arg) {
   if (again) show(kept.list); else { kept.list = []; kept.next = 0; }
   watcher.observe(w.more);
   if (!again) load();
-  if (arg === 'search') v.shown = () => search.querySelector('input').focus();
+  if (arg === 'search' && !TV) v.shown = () => search.querySelector('input').focus();
   return w.el;
 }
 
