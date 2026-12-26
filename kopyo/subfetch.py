@@ -510,9 +510,8 @@ class Fetcher:
 
 
 class Want(BaseModel):
+    """For a show always all of it. Older apps also name a season or an episode: that is ignored."""
     languages: list[str] = Field(min_length=1, max_length=10)
-    season: int | None = Field(default=None, ge=0, le=3000)
-    episode: int | None = Field(default=None, ge=0, le=10_000)
     first: int = 0                      # the file somebody is watching: before all others
 
     @field_validator("languages")
@@ -547,13 +546,11 @@ def register(app: FastAPI, ctx: Ctx, f: Fetcher) -> None:
 
     @app.post("/api/titles/{key}/subtitles")
     async def fetch_for(key: str, body: Want):
-        """Whole show, one season, or one episode; films too."""
+        """A film, or every season and episode of a show."""
         def ask() -> dict:
-            every, n = media_for(key), 0
+            media, n = media_for(key), 0
             if not key.startswith("tt"):
                 raise HTTPException(409, "Kopyo does not know which title this is yet. An admin can match it.")
-            media = [m for m in every if (body.season is None or m["season"] == body.season) and
-                     (body.episode is None or m["episode"] <= body.episode <= max(m["episode"], m["episode_end"]))]
             have = f.have(media)
             with db.tx():
                 for m in media:
@@ -561,7 +558,7 @@ def register(app: FastAPI, ctx: Ctx, f: Fetcher) -> None:
                         if code not in have[m["id"]]:
                             f.want(m["id"], code, 2 if m["id"] == body.first else 1)
                             n += 1
-            return {"queued": n} | status(every)
+            return {"queued": n} | status(media)
         out = await asyncio.to_thread(ask)
         f.wake()
         return out

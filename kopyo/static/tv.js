@@ -58,7 +58,7 @@ function focus(el, slow) {
 // -- keeping the focus in view -----------------------------------------------------------------------------------------
 const glide = (el, by, slow) => el.scrollTo({ ...by, behavior: slow ? 'auto' : 'smooth' });
 function reveal(el, held) {
-  if (player()) { if (el.closest('.menu')) el.scrollIntoView({ block: 'nearest' }); return; }
+  if (player() && !el.closest('dialog')) { if (el.closest('.menu')) el.scrollIntoView({ block: 'nearest' }); return; }
   const strip = el.closest('.strip'), shelf = el.closest('.shelf'), b = el.getBoundingClientRect();
   if (strip) { const c = (el.closest('.tile') || el).getBoundingClientRect(); glide(strip, { left: Math.max(0, strip.scrollLeft + c.left - strip.getBoundingClientRect().left - parseFloat(getComputedStyle(strip).paddingLeft)) }, held); }
   const box = el.closest('dialog,.picker,.seas');

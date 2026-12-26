@@ -194,8 +194,8 @@ export async function play(view, id, back) {
     const sid = s.id;
     try { await post(`/api/play/${sid}/ping`, { position: Math.max(0, now()) }); } catch (e) { if (e.code === 404 && s?.id === sid) { s = null; begin(now()); } }
   }, 12000);
-  const bye = () => { keepDelay(); if (!s) return; save(now(), { keepalive: true }); api('DELETE', '/api/play/' + s.id, undefined, { keepalive: true }).catch(() => {}); s = null; };
-  const hide = e => { if (!e.persisted) bye(); else save(now(), { keepalive: true }); };
+  const bye = closing => { keepDelay(closing); if (!s) return; save(now(), { keepalive: true }); api('DELETE', '/api/play/' + s.id, undefined, { keepalive: true }).catch(() => {}); s = null; };
+  const hide = e => { if (!e.persisted) bye(true); else { keepDelay(true); save(now(), { keepalive: true }); } };
   addEventListener('pagehide', hide);
   // Next episodes replace this one, so one step back is always the page it was started from, if there was one.
   function leave(to, replace) { leaving = true; if (replace) location.replace(to); else if (to) history.back(); else location.replace('#/home'); }
@@ -259,7 +259,7 @@ export async function play(view, id, back) {
   });
 
   // -- the delay: kept by the server for this person, one per language, for an episode, a season or the show
-  let scope = 'episode', unsaved = null, saveTimer, sending = Promise.resolve();
+  let scope = 'episode', unsaved = null, saveTimer, sending = null;
   function useDelay() { const d = m.delays[sub?.lang]; delay = d?.seconds || 0; scope = d?.scope || 'episode'; cueAt = -1; }
   function setDelay(seconds, where = scope) {
     delay = Math.max(-600, Math.min(600, Math.round(seconds * 10) / 10)); scope = where; cueAt = -1;
@@ -269,13 +269,18 @@ export async function play(view, id, back) {
     unsaved = { lang: sub.lang, seconds: delay, scope };
     clearTimeout(saveTimer); saveTimer = setTimeout(keepDelay, 600);
   }
-  function keepDelay() {
+  // One after the other, because a later one may replace an earlier one. When the page closes nothing can wait any more.
+  const queue = [], tell = body => api('PUT', `/api/media/${id}/delay`, body, { keepalive: true });
+  function keepDelay(closing) {
     clearTimeout(saveTimer);
-    if (!unsaved) return;
-    const body = unsaved;
+    if (unsaved) queue.push(unsaved);
     unsaved = null;
-    const job = sending = sending.then(() => api('PUT', `/api/media/${id}/delay`, body, { keepalive: true })).catch(() => { if (view.alive) toast('The delay could not be saved'); }).finally(() => saves.delete(job));
-    saves.add(job);
+    if (closing === true) { for (const x of queue.splice(0)) tell(x).catch(() => {}); return; }
+    if (sending || !queue.length) return;
+    sending = (async () => {
+      while (queue.length) try { await tell(queue.shift()); } catch { if (view.alive) toast('The delay could not be saved'); }
+    })().finally(() => { saves.delete(sending); sending = null; });
+    saves.add(sending);
   }
 
   let picks = 0;                                                  // the viewer's own choices: a late find must not undo them

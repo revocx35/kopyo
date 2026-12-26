@@ -98,8 +98,8 @@ def test_whole_show_on_request(library, media, admin, member, service):
     assert r.json()["queued"] == 3
     de = wait(lambda: (x := langs(member, SHOW).get("de")) and x["have"] == 2 and x["none"] == 1 and x)
     assert de["total"] == 3 and de["working"] == 0
-    # one season only
-    assert member.post(f"/api/titles/{SHOW}/subtitles", json={"languages": ["fr"], "season": 2}).json()["queued"] == 1
+    # always the whole show, also for an older app that names a season
+    assert member.post(f"/api/titles/{SHOW}/subtitles", json={"languages": ["fr"], "season": 2}).json()["queued"] == 3
 
 
 def test_wrong_one_is_replaced(library, media, admin, service):

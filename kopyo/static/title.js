@@ -87,10 +87,10 @@ function episodes(t, reload) {
   return h('section.panel.eps', h('.ehead', h('h3', 'Episodes'), nav, mark), list);
 }
 
-// Languages for the whole show at once, one season, or a film.
+// Languages for a film, or for the whole show at once.
 async function subtitles(v, t) {
-  const el = h('section.panel.subs'), url = `/api/titles/${t.key}/subtitles`, seasons = [...new Set(t.episodes?.filter(e => e.media_id).map(e => e.season))];
-  let s = await get(url).catch(() => null), lang, where = '';
+  const el = h('section.panel.subs'), url = `/api/titles/${t.key}/subtitles`;
+  let s = await get(url).catch(() => null), lang;
   if (!s) return null;
   const list = h('ul.cover'), say = h('p');
   const show = () => {
@@ -103,10 +103,9 @@ async function subtitles(v, t) {
   };
   const missing = Object.keys(s.names).find(k => !s.languages.some(x => x.lang === k && x.have === x.total));
   lang = s.languages.find(x => x.have < x.total)?.lang || missing || 'en';
-  const label = () => t.kind !== 'show' ? 'Download' : where !== '' ? `Download for season ${where}` : seasons.length > 1 ? `Download for all ${seasons.length} seasons` : 'Download for the whole season';
-  const go = button(label(), b => act(b, async () => { const a = await post(url, { languages: [lang], ...(where !== '' ? { season: Number(where) } : {}) }); s = a; show(); toast(a.queued ? `Looking for ${s.names[lang]} subtitles${t.kind === 'show' ? ` for ${plural(a.queued, 'episode')}` : ''}` : `${s.names[lang]} is already there`); }));
+  const go = button(t.kind === 'show' ? 'Download for the whole show' : 'Download', b => act(b, async () => { const a = await post(url, { languages: [lang] }); s = a; show(); toast(a.queued ? `Looking for ${s.names[lang]} subtitles${t.kind === 'show' ? ` for ${plural(a.queued, 'episode')}` : ''}` : `${s.names[lang]} is already there`); }));
   fill(el, h('h3', ico('cc'), 'Subtitles'), h('.line', select(Object.entries(s.names), lang, x => { lang = x; }, 'Language'),
-    seasons.length > 1 && select([['', 'All seasons'], ...seasons.map(n => [n, n ? `Season ${n}` : 'Specials'])], '', x => { where = x; go.textContent = label(); }, 'Seasons'), go), list, say);
+    go), list, say);
   show();
   const drop = v.every(4000, async () => { if (s.languages.some(x => x.working)) { try { s = await get(url); if (v.alive) show(); } catch { /* next time */ } } });
   return { el, drop };
