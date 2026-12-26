@@ -9,16 +9,17 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 - `config.py` (settings from the UI, `data/config.json`), `settings.py` (`KOPYO_*` environment), `db.py` (schema), `ctx.py` (what every part shares).
 - `library.py`, `names.py`, `probe.py`, `meta.py`: scanning, identifying, progress, artwork. `shelves.py`: which rows Home shows (pure functions, no database). `files.py`: changing files in folders others write to.
 - `playback.py`, `transcode.py`: sessions and ffmpeg. `offline.py`: files for keeping on a phone. `markers.py`: intros and credits. `subs.py`: showing subtitles. `subfetch.py`: getting them.
+- `jellyfin.py`: keeping what people watched the same in Jellyfin.
 - `acquire.py` (requests, the state machine), `arr.py` (Radarr, Sonarr, qBittorrent clients).
 - `kopyo/adm/`: the built-in ADM, taken from the stand-alone ADM project. `jobs.py` job loop, `mcp.py` the agents' tools, `api.py` agent endpoints and admin settings, `sshrun.py` agents over SSH, `remote.py` telerouter, `library.py` placing files.
 - `kopyo/static/`: the page. `ui.js` helpers, icons, dialogs and the backdrop, `app.js` router, top bar and sign-in, `cards.js` posters, logos and rows, `home.js`, `browse.js` (Discover and the walls), `title.js`, `requests.js` (asking for titles, download states), `player.js`, `admin.js`, `adm.js` (choosing agent and model). One `app.css`. No build step.
-- `tests/`: `fakes.py` (outside world), `services.py` (fake Radarr/Sonarr/qBittorrent/telerouter), one file per area.
+- `tests/`: `fakes.py` (outside world), `services.py` (fake Radarr/Sonarr/qBittorrent/Jellyfin/telerouter), one file per area.
 - `design/`: the four mockups the owner chose from. Kopyo is built from `2-spotlight.html`; the folder is history.
 
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 2        # 215 tests, about 80 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 2        # 253 tests, about 80 s, needs ffmpeg and ffprobe
 .venv/bin/ruff check kopyo tests
 KOPYO_DATA_DIR=./dev KOPYO_MEDIA_ROOTS=/path/to/media .venv/bin/python -m kopyo      # https://127.0.0.1:8460
 docker compose up -d --build
@@ -55,6 +56,8 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - Kopyo's own certificate is re-issued when its names or addresses change. Browsers that accepted it by hand ask again; installing `/ca.pem` avoids that.
 - Text from agents can repeat their tokens: `store.hide()` runs on everything `store.py` keeps and on every line `sshrun.poll` reads.
 - `runner` is `telerouter`, `tr:<machine id>` or an SSH machine's id: ask `via_telerouter()`, never compare with one word.
+- Whatever changes `progress` for a person must call `lib.tell()`, or Jellyfin hears of it only at the next full comparison. `jellyfin.py` itself must not call it.
+- Jellyfin 12.4 keeps `Played: true` while something is watched a second time: a position above zero counts more than `Played`. Marking as unwatched clears `LastPlayedDate` and `PlayCount`.
 - Several agents on one host are several machine entries, each with its own tunnel port (picked when none is given).
 - The Android app is its own repo, `kopyo_android`. It uses the same API with the same cookie and CSRF token: a changed answer or a new screen here must reach it too. The page itself must also work at phone width.
 - `offline.mtime` and `size` pin the original a phone is fetching: when the file is replaced, the rest of it would not fit, so the job ends with a 404 and the phone starts again.

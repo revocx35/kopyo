@@ -131,7 +131,7 @@ function people(v) {
 }
 
 // -- the services ---------------------------------------------------------------------------------------------------------------
-const WHAT = { radarr: ['Radarr', 'Gets movies'], sonarr: ['Sonarr', 'Gets shows'], qbittorrent: ['qBittorrent', 'Downloads, and tells Kopyo how fast'] };
+const WHAT = { radarr: ['Radarr', 'Gets movies'], sonarr: ['Sonarr', 'Gets shows'], qbittorrent: ['qBittorrent', 'Downloads, and tells Kopyo how fast'], jellyfin: ['Jellyfin', 'Keeps what you have watched the same in both'] };
 function connections(v, cfg, save) {
   const list = h('ul.rows'), state = {};
   const mark = (cls, text) => h('small.' + cls, text);
@@ -140,9 +140,9 @@ function connections(v, cfg, save) {
     hit('ADM', state.adm?.problem ? `Built in. ${cap(state.adm.problem)}` : 'Built in. Finds what the others can’t', !state.adm ? mark('off', 'Checking') : state.adm.problem ? mark('off', 'Set up') : mark('ok', 'Ready'), () => { location.hash = '#/agents'; }));
   const test = async k => { state[k] = await post('/api/admin/test/' + k).catch(e => ({ ok: false, message: e.message })); if (v.alive) show(); return state[k]; };
   const edit = async k => {
-    const c = cfg[k], [name] = WHAT[k], arr = k !== 'qbittorrent', say = h('p', { role: 'status' }), more = h('div');
+    const c = cfg[k], [name] = WHAT[k], keyed = k !== 'qbittorrent', arr = keyed && k !== 'jellyfin', say = h('p', { role: 'status' }), more = h('div');
     const libs = [['', 'The same path'], ...cfg.libraries.filter(l => l.kind === (k === 'radarr' ? 'movies' : 'shows')).map(l => l.path)];
-    const paint = info => { const c = cfg[k]; if (arr && info?.ok) fill(more, h('label.sw', h('span', 'Quality'), select([[0, 'The first one'], ...info.profiles.map(p => [p.id, p.name])], c.quality_profile, x => save(k, { quality_profile: Number(x) }).catch(e => toast(e.message)), 'Quality')),
+    const paint = info => { const c = cfg[k]; if (k === 'jellyfin') fill(more, info?.ok && c.url && samePeople()); if (arr && info?.ok) fill(more, h('label.sw', h('span', 'Quality'), select([[0, 'The first one'], ...info.profiles.map(p => [p.id, p.name])], c.quality_profile, x => save(k, { quality_profile: Number(x) }).catch(e => toast(e.message)), 'Quality')),
       h('label.sw', h('span', 'Folder for new titles'), select([['', 'The first one'], ...info.roots], c.root_folder, x => save(k, { root_folder: x, ...(cfg[k].local_path ? { remote_path: x || info.roots[0] || '' } : {}) }).catch(e => toast(e.message)), 'Folder')),
       h('label.sw', h('span', `${name}'s folder is here in Kopyo`, h('small', `Only when ${name} sees the library under another path`)), select(libs, c.local_path, x => save(k, x ? { local_path: x, remote_path: cfg[k].root_folder || info.roots[0] || '' } : { local_path: '', remote_path: '' }).catch(e => toast(e.message)), 'Path'))); };
     const form = h('form.stack', { onsubmit: e => {
@@ -157,8 +157,8 @@ function connections(v, cfg, save) {
         const r = c.url ? await test(k) : { ok: true, message: 'Not used any more' };
         say.className = r.ok ? 'ok' : 'err'; say.textContent = r.message; paint(r);
       });
-    } }, field('Address', 'url', { value: c.url, inputmode: 'url', placeholder: { radarr: 'http://192.168.1.20:7878', sonarr: 'http://192.168.1.20:8989', qbittorrent: 'http://192.168.1.20:8080' }[k] }),
-    arr ? field('API key', 'api_key', { type: 'password', placeholder: c.api_key_set ? 'Saved. Type to replace it' : '' }, `In ${name} under Settings, General`)
+    } }, field('Address', 'url', { value: c.url, inputmode: 'url', placeholder: { radarr: 'http://192.168.1.20:7878', sonarr: 'http://192.168.1.20:8989', qbittorrent: 'http://192.168.1.20:8080', jellyfin: 'http://192.168.1.20:8096' }[k] }),
+    keyed ? field('API key', 'api_key', { type: 'password', placeholder: c.api_key_set ? 'Saved. Type to replace it' : '' }, arr ? `In ${name} under Settings, General` : 'In Jellyfin under Dashboard, API Keys')
       : [field('Username', 'username', { value: c.username }), field('Password', 'password', { type: 'password', autocomplete: 'new-password', placeholder: c.password_set ? 'Saved. Type to replace it' : '' })],
     say, h('.formend', h('button.btn.pri', 'Save and test'), button('Close', () => d.close(), 'quiet')));
     const d = dialog(name, form, more);
@@ -168,6 +168,28 @@ function connections(v, cfg, save) {
   Object.keys(WHAT).filter(ready).forEach(test);
   get('/api/admin/adm').then(a => { state.adm = a; if (v.alive) show(); }).catch(() => {});
   return panel('Connections', list);
+}
+
+// Whose history in Jellyfin belongs to whom here.
+function samePeople() {
+  const el = h('.who', h('p', 'Loading…'));
+  const load = async () => {
+    const d = await get('/api/admin/jellyfin');
+    fill(el, h('h3', 'Who is who'), d.people.map(p => {
+      const at = !p.jellyfin_user ? 'Not synced' : p.problem ? cap(p.problem) : p.at ? `${plural(p.matched, 'movie or episode', 'movies and episodes')} in both. Synced ${ago(p.at)}` : 'Starting…';
+      const pick = select([['', 'Nobody'], ...d.jellyfin_users.map(u => [u.id, u.name]), ...(p.jellyfin_user && !d.jellyfin_users.some(u => u.id === p.jellyfin_user) ? [[p.jellyfin_user, p.jellyfin_name]] : [])], p.jellyfin_user, x => act(pick, async () => {
+        const name = pick.selectedOptions[0].textContent;
+        try {
+          if (x && !await ask(`Sync ${p.username} with ${name}?`, `What ${p.username} watched here and what ${name} watched in Jellyfin become one history, in both places. This can't be taken apart again.`, 'Sync')) return;
+          await put('/api/admin/jellyfin/links/' + p.id, { jellyfin_user: x });
+          toast(x ? 'Syncing now' : 'Not synced any more');
+        } finally { await load(); }
+      }), `${p.username} in Jellyfin`);
+      return h('label.sw', h('span', p.username, h('small', at)), pick);
+    }));
+  };
+  load().catch(e => fill(el, h('p.err', e.message)));
+  return el;
 }
 
 const MINUTES = [[10, '10 minutes'], [30, '30 minutes'], [60, '1 hour'], [120, '2 hours'], [360, '6 hours'], [1440, '1 day']], near = (list, v, word) => list.some(([k]) => k === v) ? list : [...list, [v, word(v)]];

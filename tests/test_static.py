@@ -28,7 +28,7 @@ def test_references_exist_and_nothing_comes_from_elsewhere(name):
     for ref in re.findall(r"/static/([\w.-]+)|from '\./([\w.-]+)'", text):
         assert (STATIC / (ref[0] or ref[1])).is_file(), ref
     outside = set(re.findall(r"https?://[\w.:-]+", text)) - {"http://www.w3.org", "https://telerouter.lan:8443", "http://192.168.1.20:7878",
-                                                            "http://192.168.1.20:8989", "http://192.168.1.20:8080"}
+                                                            "http://192.168.1.20:8989", "http://192.168.1.20:8080", "http://192.168.1.20:8096"}
     assert not outside
     assert not re.search(r"insertAdjacentHTML|outerHTML|document\.write|\beval\(|new Function", text)
     # the only innerHTML is the fixed table of icon shapes

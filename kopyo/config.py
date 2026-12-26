@@ -59,6 +59,13 @@ def _path(v: str) -> str:
     return v
 
 
+def _api_key(v: str) -> str:
+    v = v.strip()
+    if v and not re.match(r"^[A-Za-z0-9]{16,128}$", v):
+        raise ValueError("an API key is letters and digits")
+    return v
+
+
 class Arr(BaseModel):
     url: str = ""
     api_key: str = ""
@@ -70,14 +77,7 @@ class Arr(BaseModel):
 
     _u = field_validator("url")(classmethod(lambda cls, v: service_url(v)))
     _p = field_validator("root_folder", "remote_path", "local_path")(classmethod(lambda cls, v: _path(v)))
-
-    @field_validator("api_key")
-    @classmethod
-    def _key(cls, v: str) -> str:
-        v = v.strip()
-        if v and not re.match(r"^[A-Za-z0-9]{16,128}$", v):
-            raise ValueError("an API key is letters and digits")
-        return v
+    _k = field_validator("api_key")(classmethod(lambda cls, v: _api_key(v)))
 
     @property
     def ready(self) -> bool:
@@ -104,6 +104,19 @@ class Qbit(BaseModel):
     @property
     def ready(self) -> bool:
         return bool(self.url)
+
+
+class Jellyfin(BaseModel):
+    """Another player for the same files: what people watched is kept the same in both."""
+    url: str = ""
+    api_key: str = ""
+
+    _u = field_validator("url")(classmethod(lambda cls, v: service_url(v)))
+    _k = field_validator("api_key")(classmethod(lambda cls, v: _api_key(v)))
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.url and self.api_key)
 
 
 class Handoff(BaseModel):
@@ -162,6 +175,7 @@ class Config(BaseModel):
     radarr: Arr = Field(default_factory=Arr)
     sonarr: Arr = Field(default_factory=Arr)
     qbittorrent: Qbit = Field(default_factory=Qbit)
+    jellyfin: Jellyfin = Field(default_factory=Jellyfin)
     handoff: Handoff = Field(default_factory=Handoff)
     subtitles: Subtitles = Field(default_factory=Subtitles)
     playback: Playback = Field(default_factory=Playback)

@@ -14,7 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.datastructures import MutableHeaders
 
-from . import accounts, acquire, admin, library, markers, meta, offline, playback, security, subfetch, subs, tls
+from . import accounts, acquire, admin, jellyfin, library, markers, meta, offline, playback, security, subfetch, subs, tls
 from .adm.api import Adm, internal_app
 from .adm.api import register as register_adm
 from .config import ConfigStore
@@ -150,10 +150,14 @@ def create_app(settings: Settings, files: tls.TlsFiles, transport=None) -> FastA
     adm = Adm(ctx)
     acq = acquire.Acquire(ctx, adm, lib, titles)
     register_adm(app, ctx, adm)
+    jelly = jellyfin.Sync(ctx, lib)
+    jellyfin.register(app, ctx, jelly)          # before acquire's: its /api/admin/test/{what} takes every name
     acquire.register(app, ctx, acq)
     changed.append(lambda _section: acq.wake())
-    ctx.services += [titles, tracks, player, keep, marks, adm, acq, fetcher, lib]
-    app.state.fetcher = fetcher
+    changed.append(lambda section: jelly.settings_changed() if section == "jellyfin" else None)
+    lib.on_progress.append(jelly.watched)
+    ctx.services += [titles, tracks, player, keep, marks, adm, acq, fetcher, jelly, lib]
+    app.state.fetcher, app.state.jelly = fetcher, jelly
     app.state.adm, app.state.acq, app.state.internal = adm, acq, internal_app(ctx, adm)
     app.state.lib, app.state.meta, app.state.player, app.state.marks, app.state.offline = lib, titles, player, marks, keep
 

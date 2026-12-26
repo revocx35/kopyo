@@ -123,3 +123,73 @@ class FakeTelerouter:
         if r.method == "DELETE":
             self.closed.append(p.rsplit("/", 1)[1])
         return J({"id": p.split("/")[3], "state": self.state, "turns": self.turns, "reply": "hm"})
+
+
+class FakeJellyfin:
+    """People and items; what each person watched is data[(user, item)] in Jellyfin's own words."""
+
+    def __init__(self):
+        self.BLANK = {"PlaybackPositionTicks": 0, "PlayCount": 0, "Played": False}
+        self.server = "srv1"
+        self.users = {"u1": "Alex", "u2": "Deniz"}
+        self.items, self.series, self.data, self.writes, self.asked = [], [], {}, [], []
+        self.down, self.on_list, self.on_look, self.on_people = False, None, None, None
+
+    def movie(self, iid, path, imdb=""):
+        self.items.append({"Id": iid, "Type": "Movie", "Path": path, "ProviderIds": {"Imdb": imdb} if imdb else {}})
+
+    def episode(self, iid, path, series, s, e):
+        self.items.append({"Id": iid, "Type": "Episode", "Path": path, "SeriesId": series, "ParentIndexNumber": s, "IndexNumber": e})
+
+    def play(self, user, item, played=False, position=0, date="2026-12-20T20:00:00.0000000Z", count=1):
+        self.data[user, item] = {"PlaybackPositionTicks": int(position * 1e7), "PlayCount": count, "Played": played} | ({"LastPlayedDate": date} if date else {})
+
+    def __call__(self, r):
+        if self.down:
+            raise httpx.ConnectError("down")
+        if r.headers.get("authorization") != f'MediaBrowser Token="{KEY}"':
+            return httpx.Response(401)
+        p, q = r.url.path, dict(r.url.params)
+        if p == "/System/Info/Public":
+            return J({"Id": self.server})
+        if p == "/System/Info":
+            return J({"ProductName": "Jellyfin Server", "Version": "12.4.0"})
+        if p == "/Users" and self.on_people:
+            self.on_people()
+        if p == "/Users":
+            return J([{"Id": i, "Name": n} for i, n in self.users.items()])
+        user = q["userId"]
+        if user not in self.users:
+            return J({}, 404)
+        if p == "/Items":
+            self.asked.append(q)
+            if q["includeItemTypes"] == "Series":
+                rows = self.series
+            else:
+                rows = [i | {"UserData": self.data.get((user, i["Id"]), self.BLANK)} for i in self.items]
+                if "ids" in q:
+                    rows = [i for i in rows if i["Id"] in q["ids"].split(",")]
+                if q.get("sortBy") == "DatePlayed":
+                    rows.sort(key=lambda i: i["UserData"].get("LastPlayedDate", ""), reverse=True)
+            at = int(q.get("startIndex", 0))
+            out = J({"Items": rows[at:at + int(q.get("limit", 10**6))]})
+            if self.on_list:
+                self.on_list(q)
+            return out
+        item = p.split("/")[2]
+        if not any(i["Id"] == item for i in self.items):
+            return J({}, 404)
+        if r.method == "GET":
+            out = J(self.data.get((user, item), self.BLANK))
+            if self.on_look:
+                self.on_look(item)
+            return out
+        self.writes.append((r.method, p, user))
+        if p.startswith("/UserPlayedItems/"):
+            if r.method == "DELETE":
+                self.data[user, item] = self.BLANK
+            else:
+                self.play(user, item, True, date=q["datePlayed"])
+        else:
+            self.data[user, item] = self.data.get((user, item), self.BLANK) | json.loads(r.content)
+        return J(self.data[user, item])

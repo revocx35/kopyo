@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS progress (
 CREATE TABLE IF NOT EXISTS unwatched (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
   season INTEGER NOT NULL, episode INTEGER NOT NULL, at REAL NOT NULL, PRIMARY KEY (user_id, title_id, season, episode));
+-- jellyfin.py: who is who there, and per Jellyfin item what both sides said when they last agreed
+CREATE TABLE IF NOT EXISTS jellyfin_links (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, jf_user TEXT NOT NULL UNIQUE, jf_name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS jellyfin_state (
+  user_id INTEGER NOT NULL REFERENCES jellyfin_links(user_id) ON DELETE CASCADE, item TEXT NOT NULL,
+  jf_watched INTEGER NOT NULL, jf_position REAL NOT NULL, watched INTEGER NOT NULL, position REAL NOT NULL,
+  at REAL NOT NULL, PRIMARY KEY (user_id, item));
 CREATE TABLE IF NOT EXISTS subtitles (
   id INTEGER PRIMARY KEY AUTOINCREMENT, media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
   lang TEXT NOT NULL, path TEXT NOT NULL UNIQUE, source TEXT NOT NULL, release TEXT NOT NULL DEFAULT '',

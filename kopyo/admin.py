@@ -10,7 +10,8 @@ from . import config
 from .ctx import Ctx, validate
 from .library import root_problem
 
-SECTIONS = {"radarr": config.Arr, "sonarr": config.Arr, "qbittorrent": config.Qbit, "handoff": config.Handoff,
+SECTIONS = {"radarr": config.Arr, "sonarr": config.Arr, "qbittorrent": config.Qbit, "jellyfin": config.Jellyfin,
+            "handoff": config.Handoff,
             "subtitles": config.Subtitles, "playback": config.Playback, "security": config.Security}
 
 

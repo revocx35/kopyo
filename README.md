@@ -7,6 +7,7 @@ Your own streaming app. It plays the movies and shows you have, and gets the one
 - **Home**: your library, what you were watching, new episodes. Skips intros and credits it finds itself.
 - **Discover**: the IMDb catalogue. Press Download and Radarr or Sonarr gets the title. When the download is too slow, or nothing is found, the built-in **ADM** sends an AI agent looking, and hands the job back if it finds nothing better.
 - **Subtitles**: pick the languages once and every title gets them. One button fetches a whole show, all seasons. Timing is checked against the video and corrected.
+- **Jellyfin**: if you use it too, what you watch in one is watched in the other, down to the minute.
 - **Admin**: for admins only. Downloads, who is watching, folders, people, connections, agents.
 
 Radarr, Sonarr and qBittorrent keep running on their own. Kopyo converts video on Intel, AMD or NVIDIA graphics, and only when a browser can't play the file as it is.
@@ -31,6 +32,7 @@ Then, in Admin:
 
 1. **Library**: choose the folders.
 2. **Connections**: address and API key of Radarr and Sonarr, and the qBittorrent login. If Radarr sees a film as `/data/movies` and Kopyo as `/media/movies`, choose Kopyo's folder in the same dialog, and it translates.
+   For Jellyfin, enter its address and an API key (Jellyfin: Dashboard, API Keys), then choose who is who. The first time, both histories are combined.
 3. **Subtitles for everything**: languages, and whether files go next to the video, where other players see them too.
 4. **When ADM takes over**: how slow, and for how long.
 
