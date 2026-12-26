@@ -1,10 +1,11 @@
 // The player. Times on screen are the film's own: `offset` (where the server started this stream) + the video's clock.
-import { TV, act, api, button, clock, dots, fill, get, h, ico, language, post, saves, settled, toast } from './ui.js';
+import { TV, act, api, button, clock, dots, fill, get, h, ico, language, post, saves, select, settled, toast } from './ui.js';
 
 const TYPES = { h264: 'avc1.640029', hevc: 'hvc1.1.6.L120.90', hevc10: 'hvc1.2.4.L153.B0', av1: 'av01.0.08M.08', av110: 'av01.0.12M.10', vp9: 'vp09.00.40.08', vp910: 'vp09.02.41.10', ac3: 'ac-3', eac3: 'ec-3', opus: 'opus', flac: 'fLaC' };
 function caps() {
   const v = document.createElement('video'), ms = window.ManagedMediaSource || window.MediaSource, ok = t => ms ? ms.isTypeSupported(t) : v.canPlayType(t) !== '';
-  const out = Object.entries(TYPES).filter(([k, c]) => ok(`${/ac3|opus|flac/.test(k) ? 'audio' : 'video'}/mp4; codecs="${c}"`)).map(([k]) => k);
+  // the TV's Chromium 85 says it plays Opus, but fails on the MP4 pieces that ffmpeg makes today: without it the server sends AAC
+  const out = Object.entries(TYPES).filter(([k, c]) => !(TV && k === 'opus') && ok(`${/ac3|opus|flac/.test(k) ? 'audio' : 'video'}/mp4; codecs="${c}"`)).map(([k]) => k);
   if (v.canPlayType('audio/mpeg')) out.push('mp3');
   // older TVs do not know the question: there the app on the TV answers it (tv.js)
   if (matchMedia('(dynamic-range: high)').matches || document.documentElement.hasAttribute('data-hdr')) out.push('hdr');
@@ -193,7 +194,7 @@ export async function play(view, id, back) {
     const sid = s.id;
     try { await post(`/api/play/${sid}/ping`, { position: Math.max(0, now()) }); } catch (e) { if (e.code === 404 && s?.id === sid) { s = null; begin(now()); } }
   }, 12000);
-  const bye = () => { if (!s) return; save(now(), { keepalive: true }); api('DELETE', '/api/play/' + s.id, undefined, { keepalive: true }).catch(() => {}); s = null; };
+  const bye = () => { keepDelay(); if (!s) return; save(now(), { keepalive: true }); api('DELETE', '/api/play/' + s.id, undefined, { keepalive: true }).catch(() => {}); s = null; };
   const hide = e => { if (!e.persisted) bye(); else save(now(), { keepalive: true }); };
   addEventListener('pagehide', hide);
   // Next episodes replace this one, so one step back is always the page it was started from, if there was one.
@@ -223,21 +224,64 @@ export async function play(view, id, back) {
   let subSize = store.get('subsize', 1);
   root.style.setProperty('--subsize', subSize);
   const subName = x => [language(x.lang), x.forced && 'forced', x.hi && 'for the hard of hearing'].filter(Boolean).join(', ');
+  // The menu is drawn anew after each choice, and what was pressed keeps the focus.
   function subMenu(el) {
-    const re = () => { fill(el, inner()); el.querySelector('[aria-checked=true]')?.focus({ preventScroll: true, focusVisible: false }); }, inner = () => [h('h4', 'Subtitles'), opt('Off', !sub, () => { pickSub(null); re(); }),
-      m.subtitles.map(x => opt(subName(x), sub?.ref === x.ref, () => { pickSub(x); re(); }, x.title || { net: 'Downloaded', file: 'File', video: 'In the video' }[x.source])),
-      sub && [h('h4', 'Fit'), step('Size', `${Math.round(subSize * 100)}%`, () => size(-0.1), () => size(0.1)), step('Timing', `${delay > 0 ? '+' : ''}${delay.toFixed(1)} s`, () => { delay -= 0.5; re(); }, () => { delay += 0.5; re(); }),
-        sub.source === 'net' && button('Wrong subtitles? Get others', b => act(b, async () => { const old = sub, n = picks; await post(`/api/media/${id}/subtitles/${old.ref}/another`); poll(old, old.lang, n); close(); }, 'Looking for another one'), 'quiet')],
-      m.languages.concat(['en']).filter((l, i, a) => a.indexOf(l) === i && !m.subtitles.some(x => x.lang === l && !x.forced)).map(l => m.key.startsWith('tt') && button(`Download ${language(l)}`, b => act(b, async () => {
-        const n = picks;
-        await post(`/api/titles/${m.key}/subtitles`, { languages: [l], ...(m.kind === 'show' ? { season: m.season, episode: m.episode } : {}) }); poll(null, l, n); close(); }, `Looking for ${language(l)} subtitles`), 'quiet', 'down'))];
+    const words = x => x?.getAttribute('aria-label') || x?.textContent;
+    const re = () => {
+      const was = el.contains(document.activeElement) && words(document.activeElement), keep = el.scrollTop;
+      fill(el, inner());
+      el.scrollTop = keep;
+      (was && [...el.querySelectorAll('button,select')].find(x => words(x) === was) || el.querySelector('[aria-checked=true]'))?.focus({ preventScroll: true, focusVisible: false });
+    };
     const size = by => { subSize = Math.max(0.5, Math.min(2.5, Math.round((subSize + by) * 10) / 10)); store.set('subsize', subSize); root.style.setProperty('--subsize', subSize); re(); };
+    const nudge = by => h('button.round.nudge', { ...quietly, 'aria-label': `Show subtitles ${Math.abs(by)} seconds ${by < 0 ? 'earlier' : 'later'}`, onclick: () => { setDelay(delay + by); re(); } }, `${by < 0 ? '−' : '+'}${Math.abs(by)}`);
+    const reach = (where, label) => opt(label, scope === where, () => { setDelay(delay, where); re(); });
+    const inner = () => [h('h4', 'Subtitles'), opt('Off', !sub, () => { pickSub(null); re(); }),
+      m.subtitles.map(x => opt(subName(x), sub?.ref === x.ref, () => { pickSub(x); re(); }, x.title || { net: 'Downloaded', file: 'File', video: 'In the video' }[x.source])),
+      sub?.source === 'net' && button('Wrong subtitles? Get others', b => act(b, async () => { const old = sub, n = picks; await post(`/api/media/${id}/subtitles/${old.ref}/another`); poll(old, old.lang, n); close(); }, 'Looking for another one'), 'quiet'),
+      sub && [h('h4', 'Delay'), h('.step.delay', nudge(-0.5), nudge(-0.1), h('output', `${delay > 0 ? '+' : delay < 0 ? '−' : ''}${Math.abs(delay).toFixed(1)} s`), nudge(0.1), nudge(0.5)),
+        m.kind === 'show' && [reach('episode', 'Only this episode'), reach('season', m.season ? `All of season ${m.season}` : 'All specials'), reach('show', 'The whole show')],
+        h('h4', 'Look'), step('Size', `${Math.round(subSize * 100)}%`, () => size(-0.1), () => size(0.1))],
+      m.key.startsWith('tt') && [h('h4', 'Download subtitles'), h('.fetch', select(Object.entries(m.names), wanted, x => { wanted = x; store.set('fetch', x); }, 'Language'), button(m.kind === 'show' ? 'Get for the whole show' : 'Download', download, '', 'down'))]];
     re();
   }
+  // what to offer: what was asked for last, the server's languages, the viewer's own
+  let wanted = [store.get('fetch', ''), ...m.languages, navigator.language.slice(0, 2), 'en'].find(l => m.names[l] && !here(l)) || Object.keys(m.names).find(l => !here(l)) || 'en';
+  function here(l) { return m.subtitles.some(x => x.lang === l && !x.forced); }
+  // For a show always every season and episode, this one first.
+  const download = b => act(b, async () => {
+    const l = wanted, n = picks, show = m.kind === 'show', missing = !here(l), a = await post(`/api/titles/${m.key}/subtitles`, { languages: [l], first: id });
+    const others = a.queued - (missing ? 1 : 0), name = m.names[l] || language(l);
+    if (missing) poll(null, l, n);
+    toast(!a.queued ? `${name} is already there${show ? ' for every episode' : ''}` : !show ? `Looking for ${name} subtitles` :
+      `Looking for ${name} subtitles for ${missing ? `this episode${others ? ` and ${others} more` : ''}` : `${others} ${others === 1 ? 'episode' : 'episodes'}`}`);
+    close();
+  });
+
+  // -- the delay: kept by the server for this person, one per language, for an episode, a season or the show
+  let scope = 'episode', unsaved = null, saveTimer, sending = Promise.resolve();
+  function useDelay() { const d = m.delays[sub?.lang]; delay = d?.seconds || 0; scope = d?.scope || 'episode'; cueAt = -1; }
+  function setDelay(seconds, where = scope) {
+    delay = Math.max(-600, Math.min(600, Math.round(seconds * 10) / 10)); scope = where; cueAt = -1;
+    m.delays[sub.lang] = { seconds: delay, scope };
+    // several quick presses are one change, but one for another language or reach must not swallow the last
+    if (unsaved && (unsaved.lang !== sub.lang || unsaved.scope !== scope)) keepDelay();
+    unsaved = { lang: sub.lang, seconds: delay, scope };
+    clearTimeout(saveTimer); saveTimer = setTimeout(keepDelay, 600);
+  }
+  function keepDelay() {
+    clearTimeout(saveTimer);
+    if (!unsaved) return;
+    const body = unsaved;
+    unsaved = null;
+    const job = sending = sending.then(() => api('PUT', `/api/media/${id}/delay`, body, { keepalive: true })).catch(() => { if (view.alive) toast('The delay could not be saved'); }).finally(() => saves.delete(job));
+    saves.add(job);
+  }
+
   let picks = 0;                                                  // the viewer's own choices: a late find must not undo them
   async function pickSub(x, quiet) {
     if (!quiet) picks++;
-    sub = x; cues = []; delay = 0; cueAt = -1; cueBox.hidden = true;
+    sub = x; cues = []; useDelay(); cueBox.hidden = true;
     if (!quiet) store.set('sub', x ? { lang: x.lang, hi: x.hi, forced: x.forced } : null);
     if (!x) return;
     try { const d = await get(`/api/media/${id}/subtitles/${x.ref}`); if (sub === x) cues = d.cues; } catch (e) { if (sub === x) { sub = null; toast(e.message); } }
@@ -247,10 +291,11 @@ export async function play(view, id, back) {
     if (!view.alive) return;
     let n = 0;
     const known = new Set(m.subtitles.map(x => x.ref)), timer = setInterval(async () => {
-      if (!view.alive || ++n > 20) { clearInterval(timer); if (view.alive) toast(`No ${old ? 'other ' : ''}${language(lang)} subtitles found`); return; }
-      const fresh = (await get('/api/media/' + id).catch(() => null))?.subtitles, x = fresh?.find(k => k.lang === lang && !known.has(k.ref));
+      if (!view.alive || ++n > 20) { clearInterval(timer); if (view.alive) toast(`No ${old ? 'other ' : ''}${language(lang)} subtitles found${m.kind === 'show' ? ' for this episode' : ''}`); return; }
+      const now = await get('/api/media/' + id).catch(() => null), fresh = now?.subtitles, x = fresh?.find(k => k.lang === lang && !known.has(k.ref));
       if (!view.alive || !x) return;
       clearInterval(timer); m.subtitles = fresh;
+      if (old && unsaved?.lang !== lang) m.delays = now.delays;     // the old one's delay went with it
       if (picks === chosen) pickSub(x);
       toast(`${language(lang)} subtitles are here`);
     }, 3000);
@@ -275,6 +320,7 @@ export async function play(view, id, back) {
   }
   const keys = e => {
     if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
+    if (e.target.tagName === 'SELECT' && e.key !== 'Escape') return awake();
     const k = e.key.toLowerCase(), onButton = e.target.closest?.('button') && (k === ' ' || k === 'enter');
     if (onButton) return awake();
     if (menu && /^(arrow(up|down)|home|end)$/.test(k)) {

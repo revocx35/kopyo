@@ -20,7 +20,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 2        # 253 tests, about 80 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 4        # 267 tests, about 75 s, needs ffmpeg and ffprobe
 .venv/bin/ruff check kopyo tests
 KOPYO_DATA_DIR=./dev KOPYO_MEDIA_ROOTS=/path/to/media .venv/bin/python -m kopyo      # https://127.0.0.1:8460
 docker compose up -d --build
@@ -61,6 +61,8 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - Jellyfin 12.4 keeps `Played: true` while something is watched a second time: a position above zero counts more than `Played`. Marking as unwatched clears `LastPlayedDate` and `PlayCount`.
 - Several agents on one host are several machine entries, each with its own tunnel port (picked when none is given).
 - The Android app is its own repo, `kopyo_android`. It uses the same API with the same cookie and CSRF token: a changed answer or a new screen here must reach it too. The page itself must also work at phone width.
+- A select in the player's menu needs its own keys: `player.js` leaves them alone while it has the focus.
+- The TV page does not claim Opus: Chromium 85 fails on it in the MP4 pieces that today's ffmpeg makes. The server sends AAC instead.
 - `offline.mtime` and `size` pin the original a phone is fetching: when the file is replaced, the rest of it would not fit, so the job ends with a 404 and the phone starts again.
 - **A change to a screen changes the TV too.** Samsung TVs from 2022 run Chromium 85 and never get a newer one: check `/tv` for new classes (they need a rule in `tv.css`), new kinds of controls (`CAN` in `tv.js`), and new browser functions (`compat.js`). No `color-mix`, `inset`, `aspect-ratio`, `:has` or `:focus-visible` in `tv.css`; `test_tv.py` checks that.
 - Testing `/tv`: Chromium snapshot `Linux_x64/782790` is that version. It has no H.264, so use a VP9 file, and its DevTools ignore WebSocket pings (switch keepalive off). The keys are arrows, Enter, and Escape for Back.

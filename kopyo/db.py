@@ -55,6 +55,11 @@ CREATE TABLE IF NOT EXISTS subtitles (
   id INTEGER PRIMARY KEY AUTOINCREMENT, media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
   lang TEXT NOT NULL, path TEXT NOT NULL UNIQUE, source TEXT NOT NULL, release TEXT NOT NULL DEFAULT '',
   hi INTEGER NOT NULL DEFAULT 0, forced INTEGER NOT NULL DEFAULT 0, added REAL NOT NULL, mark TEXT NOT NULL DEFAULT '');
+-- how many seconds later somebody wants to see them. season -1: the whole show, episode -1: the whole season
+CREATE TABLE IF NOT EXISTS subtitle_delays (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+  season INTEGER NOT NULL, episode INTEGER NOT NULL, lang TEXT NOT NULL, seconds REAL NOT NULL,
+  PRIMARY KEY (user_id, title_id, season, episode, lang));
 CREATE TABLE IF NOT EXISTS subtitle_jobs (
   media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE, lang TEXT NOT NULL, state TEXT NOT NULL,
   tries INTEGER NOT NULL DEFAULT 0, next_try REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',

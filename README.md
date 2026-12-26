@@ -6,7 +6,7 @@ Your own streaming app. It plays the movies and shows you have, and gets the one
 
 - **Home**: your library, what you were watching, new episodes. Skips intros and credits it finds itself.
 - **Discover**: the IMDb catalogue. Press Download and Radarr or Sonarr gets the title. When the download is too slow, or nothing is found, the built-in **ADM** sends an AI agent looking, and hands the job back if it finds nothing better.
-- **Subtitles**: pick the languages once and every title gets them. One button fetches a whole show, all seasons. Timing is checked against the video and corrected.
+- **Subtitles**: pick the languages once and every title gets them. One button fetches a whole show, all seasons, also from inside the player. Timing is checked against the video and corrected, and a delay can be set for one episode, a season or the whole show.
 - **Jellyfin**: if you use it too, what you watch in one is watched in the other, down to the minute.
 - **Admin**: for admins only. Downloads, who is watching, folders, people, connections, agents.
 

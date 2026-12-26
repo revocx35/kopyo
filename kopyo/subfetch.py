@@ -235,6 +235,7 @@ class Fetcher:
         for i in ids:
             for r in self.ctx.db.q("SELECT * FROM subtitles WHERE media_id=? AND source='net'", (i,)):
                 self._remove(r)
+            self.subs.forget_delay(i)
             self.ctx.db.x("DELETE FROM subtitle_jobs WHERE media_id=?", (i,))
         self.wake()
 
@@ -302,6 +303,7 @@ class Fetcher:
                     self.want(media_id, code, 0)
 
     def want(self, media_id: int, code: str, asked: int) -> None:
+        """asked: 0 the settings want it, 1 somebody does, 2 somebody is watching this and waits."""
         self.ctx.db.x("INSERT INTO subtitle_jobs (media_id, lang, state, wanted) SELECT id,?,'todo',? FROM media WHERE id=? "
                       "ON CONFLICT (media_id, lang) DO UPDATE SET state='todo', next_try=0, error='', wanted=MAX(wanted, excluded.wanted)",
                       (code, asked, media_id))
@@ -312,7 +314,7 @@ class Fetcher:
         return self.ctx.db.one(
             "SELECT j.*, m.path, m.season, m.episode, m.episode_end, m.duration, m.probe, m.mtime, t.imdb, t.kind, t.title, t.year FROM subtitle_jobs j "
             "JOIN media m ON m.id=j.media_id JOIN titles t ON t.id=m.title_id WHERE j.state IN ('todo','none') AND j.next_try<=? AND m.gone=0 "
-            f"AND t.imdb<>'' AND (j.wanted=1 OR j.lang IN ({','.join('?' * len(auto))})) "
+            f"AND t.imdb<>'' AND (j.wanted>0 OR j.lang IN ({','.join('?' * len(auto))})) "
             "ORDER BY j.wanted DESC, j.tries, m.added DESC, m.season, m.episode LIMIT 1", (time.time(), *auto))
 
     # -- one subtitle ---------------------------------------------------------------------------------
@@ -387,6 +389,8 @@ class Fetcher:
         hi = int(bool(HI.search(best[2]["file"] + " " + best[2]["release"])))
         if old and old["path"] != path:
             self._remove(old)
+        if old:
+            self.subs.forget_delay(j["media_id"], j["lang"])
         with db.tx():
             db.x("DELETE FROM subtitles WHERE path=?", (path,))
             db.x("INSERT INTO subtitles (media_id, lang, path, source, release, hi, forced, added, mark) VALUES (?,?,?,'net',?,?,0,?,?)",
@@ -509,6 +513,7 @@ class Want(BaseModel):
     languages: list[str] = Field(min_length=1, max_length=10)
     season: int | None = Field(default=None, ge=0, le=3000)
     episode: int | None = Field(default=None, ge=0, le=10_000)
+    first: int = 0                      # the file somebody is watching: before all others
 
     @field_validator("languages")
     @classmethod
@@ -532,7 +537,7 @@ def register(app: FastAPI, ctx: Ctx, f: Fetcher) -> None:
 
     def status(media: list[dict]) -> dict:
         have = f.have(media)
-        asked = {r["lang"] for r in f._of(have, "SELECT media_id, lang FROM subtitle_jobs WHERE wanted=1")}
+        asked = {r["lang"] for r in f._of(have, "SELECT media_id, lang FROM subtitle_jobs WHERE wanted>0")}
         codes = list(dict.fromkeys(ctx.cfg.subtitles.languages + sorted((set().union(*have.values()) | asked) & set(LANGS))))
         return {"languages": f.progress(media, codes), "names": LANGS, "trouble": f.trouble}
 
@@ -554,7 +559,7 @@ def register(app: FastAPI, ctx: Ctx, f: Fetcher) -> None:
                 for m in media:
                     for code in body.languages:
                         if code not in have[m["id"]]:
-                            f.want(m["id"], code, 1)
+                            f.want(m["id"], code, 2 if m["id"] == body.first else 1)
                             n += 1
             return {"queued": n} | status(every)
         out = await asyncio.to_thread(ask)
@@ -569,7 +574,7 @@ def register(app: FastAPI, ctx: Ctx, f: Fetcher) -> None:
             raise HTTPException(409, "Only subtitles that Kopyo fetched can be replaced.")
         j = db.one("SELECT skip FROM subtitle_jobs WHERE media_id=? AND lang=?", (media_id, r["lang"]))
         skip = [*loads(j["skip"], []), r["release"]][-50:] if j else [r["release"]]
-        f.want(media_id, r["lang"], 1)                      # the old one stays until there is something better
+        f.want(media_id, r["lang"], 2)                      # the old one stays until there is something better
         db.x("UPDATE subtitle_jobs SET skip=?, replaces=? WHERE media_id=? AND lang=?", (json.dumps(skip), r["id"], media_id, r["lang"]))
         f.wake()
         return {"ok": True}

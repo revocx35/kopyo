@@ -12,8 +12,10 @@ import re
 import secrets
 import time
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from .config import LANGS
 from .ctx import Ctx
@@ -29,6 +31,9 @@ STAMP = re.compile(r"(?:(\d{1,3}):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})\s*-->\s*(?:
 CHARSET = {"tr": "cp1254", "ru": "cp1251", "uk": "cp1251", "bg": "cp1251", "sr": "cp1250", "pl": "cp1250", "cs": "cp1250", "sk": "cp1250",
            "hu": "cp1250", "hr": "cp1250", "sl": "cp1250", "ro": "cp1250", "el": "cp1253", "he": "cp1255", "ar": "cp1256", "fa": "cp1256",
            "th": "cp874", "ja": "cp932", "ko": "cp949", "zh": "gb18030", "vi": "cp1258"}
+
+# several folders can hold one title
+SAME_TITLE = "title_id IN (SELECT id FROM titles WHERE id=? OR imdb<>'' AND imdb=(SELECT imdb FROM titles WHERE id=?))"
 
 
 def decode(b: bytes, language: str = "") -> str:
@@ -215,6 +220,38 @@ class Subs:
         return await asyncio.to_thread(lambda: cues(read_small(str(out), [(str(self.cache), [str(self.cache)])]).decode(errors="replace")))
 
 
+    # -- delays: each person's own, per language ------------------------------------------------------
+    def delays(self, uid: int, m: dict) -> dict[str, dict]:
+        """What counts for this file: the episode's own delay, else the season's, else the show's."""
+        out: dict[str, dict] = {}
+        for r in self.ctx.db.q(f"SELECT season, episode, lang, seconds FROM subtitle_delays WHERE user_id=? AND {SAME_TITLE} "
+                               "AND (season=-1 OR season=? AND episode IN (-1, ?)) ORDER BY season<>-1, episode<>-1",
+                               (uid, m["title_id"], m["title_id"], m["season"], m["episode"])):
+            out[r["lang"]] = {"seconds": r["seconds"], "scope": "show" if r["season"] == -1 else "season" if r["episode"] == -1 else "episode"}
+        return out
+
+    def set_delay(self, uid: int, m: dict, code: str, seconds: float, scope: str) -> None:
+        """For a season or a show it counts for every episode, also those that had one of their own."""
+        season, episode = -1 if scope == "show" else m["season"], m["episode"] if scope == "episode" else -1
+        covered, args = {"episode": (" AND season=? AND episode=?", (season, episode)), "season": (" AND season=?", (season,)), "show": ("", ())}[scope]
+        with self.ctx.db.tx() as db:
+            db.x(f"DELETE FROM subtitle_delays WHERE user_id=? AND lang=? AND {SAME_TITLE}{covered}", (uid, code, m["title_id"], m["title_id"], *args))
+            db.insert("subtitle_delays", user_id=uid, title_id=m["title_id"], season=season, episode=episode, lang=code, seconds=seconds)
+
+    def forget_delay(self, media_id: int, code: str | None = None) -> None:
+        """Another subtitle or another video took the old one's place: what was set for just that episode does not fit any more."""
+        m = self.ctx.db.one("SELECT title_id, season, episode FROM media WHERE id=?", (media_id,))
+        if m:
+            self.ctx.db.x(f"DELETE FROM subtitle_delays WHERE {SAME_TITLE} AND season=? AND episode=?" + (" AND lang=?" if code is not None else ""),
+                          (m["title_id"], m["title_id"], m["season"], m["episode"], *([code] if code is not None else [])))
+
+
+class Delay(BaseModel):
+    lang: str = Field(max_length=16)
+    seconds: float = Field(ge=-600, le=600, allow_inf_nan=False)
+    scope: Literal["episode", "season", "show"] = "episode"
+
+
 def plain_files(folder: str) -> list[str]:
     with os.scandir(folder) as it:
         return [e.name for e in it if e.is_file(follow_symlinks=False)]
@@ -240,10 +277,19 @@ def register(app: FastAPI, ctx: Ctx, subs: Subs) -> None:
         nxt = db.one("SELECT id, season, episode FROM media WHERE gone=0 AND title_id=? AND (season, episode) > (?, ?) ORDER BY season, episode, size DESC LIMIT 1",
                      (m["title_id"], m["season"], max(m["episode"], m["episode_end"]))) if m["kind"] == "show" else None
         return {"media_id": media_id, "now": time.time(), "key": m["imdb"] or f"l{m['title_id']}", "title": m["title"], "kind": m["kind"], "season": m["season"],
-                "episode": m["episode"], "duration": m["duration"], "subtitles": subs.tracks(media_id),
+                "episode": m["episode"], "duration": m["duration"], "subtitles": subs.tracks(media_id), "delays": subs.delays(request.state.user["id"], m),
                 "markers": {r["kind"]: [r["start"], r["end"]] for r in db.q("SELECT * FROM markers WHERE media_id=?", (media_id,))},
                 "next": {"media_id": nxt["id"], "season": nxt["season"], "episode": nxt["episode"]} if nxt else None,
-                "skip_mode": ctx.cfg.playback.skip_mode, "languages": ctx.cfg.subtitles.languages}
+                "skip_mode": ctx.cfg.playback.skip_mode, "languages": ctx.cfg.subtitles.languages, "names": LANGS}
+
+    @app.put("/api/media/{media_id}/delay")
+    async def delay(media_id: int, body: Delay, request: Request):
+        """Show subtitles of one language later (or earlier, below zero), for this episode, its season or the whole show."""
+        m = ctx.db.one("SELECT m.title_id, m.season, m.episode, t.kind FROM media m JOIN titles t ON t.id=m.title_id WHERE m.id=? AND m.gone=0", (media_id,))
+        if not m:
+            raise HTTPException(404, "That file is gone.")
+        subs.set_delay(request.state.user["id"], m, body.lang, round(body.seconds, 2), body.scope if m["kind"] == "show" else "episode")
+        return {"delays": subs.delays(request.state.user["id"], m)}
 
     @app.get("/api/media/{media_id}/subtitles/{ref}")
     async def subtitle(media_id: int, ref: str):

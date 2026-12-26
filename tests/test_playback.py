@@ -361,3 +361,46 @@ def test_playlists_are_no_videos(admin, clip, tmp_path, text):
     p.write_text(text.format(clip=clip))
     with pytest.raises(ProbeError):
         admin.portal.call(probe, "ffprobe", str(p))
+
+
+def test_subtitle_delay_for_an_episode_a_season_or_the_show(admin, member, library, media, ctx):
+    for s, e in ((1, 1), (1, 2), (2, 1)):
+        media(f"tv/Test Show/Test Show S0{s}E0{e}.mkv")
+    media("movies/The Long Test (2014)/movie.mkv")
+    library.scan()
+    ids = {(e["season"], e["episode"]): e["media_id"] for e in admin.get("/api/titles/tt0000002").json()["episodes"] if e.get("media_id")}
+
+    def put(unit, seconds, scope, lang="en", c=admin):
+        r = c.put(f"/api/media/{ids[unit]}/delay", json={"lang": lang, "seconds": seconds, "scope": scope})
+        assert r.status_code == 200, r.text
+
+    def seen(lang="en", c=admin):
+        return [(d["seconds"], d["scope"]) if (d := c.get(f"/api/media/{i}").json()["delays"].get(lang)) else None for i in ids.values()]
+    put((1, 1), 1.5, "episode")
+    assert seen() == [(1.5, "episode"), None, None]
+    put((1, 2), -2, "season")                                       # the whole season, also where one was set before
+    assert seen() == [(-2, "season"), (-2, "season"), None]
+    put((1, 1), 0, "episode")                                       # an exception: the others keep theirs
+    assert seen() == [(0, "episode"), (-2, "season"), None]
+    put((2, 1), 0.5, "show")
+    assert seen() == [(0.5, "show")] * 3
+    put((2, 1), 3, "season")
+    assert seen() == [(0.5, "show"), (0.5, "show"), (3, "season")]
+    # one per language and per person
+    put((1, 1), 9, "show", lang="tr")
+    assert seen("tr") == [(9, "show")] * 3 and seen()[0] == (0.5, "show")
+    assert seen(c=member) == [None] * 3
+    put((1, 1), 7, "show", c=member)
+    assert seen(c=member) == [(7, "show")] * 3 and seen()[2] == (3, "season")
+    # a film has no season
+    film = admin.get("/api/titles/tt0000001").json()["next"]["media_id"]
+    assert admin.put(f"/api/media/{film}/delay", json={"lang": "en", "seconds": 1, "scope": "show"}).json()["delays"] == {"en": {"seconds": 1, "scope": "episode"}}
+    url = f"/api/media/{film}/delay"
+    for bad in ({"seconds": 601}, {"seconds": "nan"}, {"scope": "all"}, {"lang": "x" * 17}):
+        assert admin.put(url, json={"lang": "en", "seconds": 1} | bad).status_code == 422, bad
+    assert admin.put("/api/media/99999/delay", json={"lang": "en", "seconds": 1}).status_code == 404
+    assert admin.put(url, json={"lang": "en", "seconds": 1}, headers={"X-CSRF-Token": ""}).status_code == 403
+    # another video in its place: only what was set for that episode goes
+    put((1, 1), 4, "episode")
+    admin.app.state.fetcher.media_changed([ids[1, 1]])
+    assert seen()[0] == (0.5, "show")

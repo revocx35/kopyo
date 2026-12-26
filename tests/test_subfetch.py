@@ -369,3 +369,34 @@ def test_put_back_never_replaces(tmp_path, monkeypatch):
         files.put_back(str(a), str(p))
         assert p.read_bytes() == b"one" and not a.exists()
     assert len(list(tmp_path.glob("a.srt.*.kept"))) == 2
+
+
+def test_what_somebody_watches_comes_first(library, media, admin, member, service):
+    """From the player: the whole show is fetched, and the episode on screen before all others."""
+    admin.put("/api/admin/settings/subtitles", json={"languages": [], "auto": False})
+    for s, e in ((1, 1), (1, 2), (2, 1), (2, 2)):
+        media(f"tv/Test Show/Test Show S0{s}E0{e}.mkv")
+        service.add(f"series/{SHOW}:{s}:{e}", "ger", make([1, 2]))
+    library.scan()
+    first = next(e["media_id"] for e in admin.get(f"/api/titles/{SHOW}").json()["episodes"] if (e["season"], e["episode"]) == (2, 1))
+    assert member.post(f"/api/titles/{SHOW}/subtitles", json={"languages": ["de"], "first": first}).json()["queued"] == 4
+    wait(lambda: langs(member, SHOW)["de"]["have"] == 4)
+    assert next(c for c in service.calls if c.startswith("/subtitles/")) == f"/subtitles/series/{SHOW}:2:1.json"
+
+
+def test_a_replaced_subtitle_forgets_its_episodes_delay(library, media, admin, service):
+    for word in ("first", "second"):
+        service.add(f"movie/{MOVIE}", "tur", make([1, 2], word))
+    admin.put("/api/admin/settings/subtitles", json={"languages": ["tr"]})
+    media("movies/The Long Test (2014)/movie.mkv")
+    library.scan()
+    mid = admin.get(f"/api/titles/{MOVIE}").json()["next"]["media_id"]
+
+    def tr():
+        return next((s["ref"] for s in admin.get(f"/api/media/{mid}").json()["subtitles"] if s["lang"] == "tr"), None)
+    ref = wait(tr)
+    for code in ("tr", "en"):
+        assert admin.put(f"/api/media/{mid}/delay", json={"lang": code, "seconds": 2}).status_code == 200
+    assert admin.post(f"/api/media/{mid}/subtitles/{ref}/another").status_code == 200
+    wait(lambda: tr() not in (None, ref))
+    assert admin.get(f"/api/media/{mid}").json()["delays"] == {"en": {"seconds": 2, "scope": "episode"}}
