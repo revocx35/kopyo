@@ -43,6 +43,17 @@ def test_stylesheet_uses_only_what_the_tv_knows():
     assert not re.search(r"[{;](inset|translate|rotate|scale|accent-color)\s*:", css)
 
 
+def test_nothing_large_is_repainted_while_it_moves():
+    """The TV's chip is slow: masks, moving colours and moving shadows made every step of the remote control stutter."""
+    css = re.sub(r"/\*.*?\*/", "", (STATIC / "tv.css").read_text(), flags=re.DOTALL)
+    assert "mask" not in css and "filter:" not in css
+    rules = {name.strip(): body for name, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)}
+    assert "transition" not in rules["body"]
+    assert not re.search(r"transition:[^;}]*box-shadow", css)
+    for moving in ("#room", ".hero", ".strip"):
+        assert "will-change:transform" in rules[moving], moving
+
+
 def test_package_for_one_server(tmp_path):
     with zipfile.ZipFile(tizen.build(tmp_path / "k.wgt", "https://kopyo.example.com/")) as z:
         assert {"config.xml", "index.html", "start.js", "start.css", "server.js", "icon.png"} == set(z.namelist())

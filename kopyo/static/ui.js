@@ -146,11 +146,46 @@ function tone(img) {
     return `rgb(${rgb.map(v => Math.round(v * f + 6)).join(' ')})`;
   } catch { return ''; }
 }
+// A picture decoded away from the page's own thread, so that a slow TV keeps moving meanwhile.
+export async function bitmap(url, size) {
+  const r = await fetch(url, { credentials: 'same-origin' });
+  if (!r.ok) throw new Error('no picture');
+  return createImageBitmap(await r.blob(), size);
+}
+// For a TV the fading edges are drawn into the picture once. As a CSS mask they are worked out again in every frame of a fade,
+// and a colour that changes on <body> repaints everything. Here each picture lies on its own colour, and only opacity moves.
+function scene(pic) {
+  const c = h('canvas'), w = c.width = 1280, hh = c.height = 720, x = c.getContext('2d'), k = Math.max(w / pic.width, hh / pic.height);
+  x.drawImage(pic, (w - pic.width * k) / 2, (hh - pic.height * k) * 0.2, pic.width * k, pic.height * k);
+  x.globalCompositeOperation = 'destination-in';
+  for (const [to, stops] of [[[w, 0], [[0, 0], [0.38, 0.67], [0.62, 1]]], [[0, hh], [[0.42, 1], [0.97, 0]]]]) {
+    const g = x.createLinearGradient(0, 0, ...to);
+    for (const [at, a] of stops) g.addColorStop(at, `rgba(0,0,0,${a})`);
+    x.fillStyle = g; x.fillRect(0, 0, w, hh);
+  }
+  return c;
+}
+async function enterTV(url, mine) {
+  let pic = null, el = null;
+  if (url) try { pic = await bitmap(url, { resizeWidth: 1280, resizeQuality: 'medium' }); } catch { /* the colour alone */ }
+  if (mine === want) {
+    if (pic && !tones.has(url)) tones.set(url, tone(pic));
+    const deep = pic && tones.get(url) || NEUTRAL, old = [...room.children];
+    el = h('.scene', pic && scene(pic));
+    el.style.backgroundColor = deep;
+    room.dataset.url = url;
+    room.style.setProperty('--deep', deep);
+    room.append(el);
+    setTimeout(() => old.forEach(x => x.remove()), 700);
+  }
+  pic?.close();
+}
 let want = 0;
 export async function enter(t, blur = false) {
   const url = art(t, 'backdrop'), mine = ++want;
   room.className = blur ? 'blur' : t && !url ? 'none' : '';
   if (room.dataset.url === url) return;
+  if (TV) { await enterTV(url, mine); return; }
   const img = new Image();
   img.alt = '';
   if (url) { img.src = url; try { await img.decode(); } catch { img.removeAttribute('src'); } }
@@ -164,6 +199,6 @@ export async function enter(t, blur = false) {
   setTimeout(() => old.forEach(x => x.remove()), 900);
   document.body.style.setProperty('--deep', tones.get(url) || NEUTRAL);
 }
-export function plainRoom() { want++; room.replaceChildren(); room.dataset.url = ''; room.className = 'plain'; document.body.style.removeProperty('--deep'); }
+export function plainRoom() { want++; room.replaceChildren(); room.dataset.url = ''; room.className = 'plain'; document.body.style.removeProperty('--deep'); room.style.removeProperty('--deep'); }
 // Further down the page the picture gives way to its colour, so that rows and text stay easy to read.
 export const dimRoom = by => room.style.setProperty('--dim', by);

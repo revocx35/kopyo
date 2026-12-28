@@ -20,7 +20,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 4        # 267 tests, about 75 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 4        # 268 tests, about 75 s, needs ffmpeg and ffprobe
 .venv/bin/ruff check kopyo tests
 KOPYO_DATA_DIR=./dev KOPYO_MEDIA_ROOTS=/path/to/media .venv/bin/python -m kopyo      # https://127.0.0.1:8460
 docker compose up -d --build
@@ -65,5 +65,6 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - The TV page does not claim Opus: Chromium 85 fails on it in the MP4 pieces that today's ffmpeg makes. The server sends AAC instead.
 - `offline.mtime` and `size` pin the original a phone is fetching: when the file is replaced, the rest of it would not fit, so the job ends with a 404 and the phone starts again.
 - **A change to a screen changes the TV too.** Samsung TVs from 2022 run Chromium 85 and never get a newer one: check `/tv` for new classes (they need a rule in `tv.css`), new kinds of controls (`CAN` in `tv.js`), and new browser functions (`compat.js`). No `color-mix`, `inset`, `aspect-ratio`, `:has` or `:focus-visible` in `tv.css`; `test_tv.py` checks that.
+- In `tv.css`, animate only `transform` and `opacity`. No CSS masks, blurred shadows or colour transitions on anything large, and no custom property that changes on `body`: each made the real TV stutter. `test_tv.py` checks the worst of these.
 - Testing `/tv`: Chromium snapshot `Linux_x64/782790` is that version. It has no H.264, so use a VP9 file, and its DevTools ignore WebSocket pings (switch keepalive off). The keys are arrows, Enter, and Escape for Back.
 - Tizen's own functions (`tizen`, `webapis`) are not promised to pages that come from a server. What needs them happens in `tizen/app/start.js`, which passes HDR on as `/tv?hdr=1`.

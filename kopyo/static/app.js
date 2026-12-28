@@ -32,6 +32,7 @@ history.scrollRestoration = 'manual';
 const heights = new Map();
 let entry = 0, serial = Date.now();
 addEventListener('scroll', () => {
+  if (TV && document.body.dataset.view !== 'title') return;      // nothing there depends on it
   document.body.classList.toggle('scrolled', scrollY > 12);
   dimRoom(['home', 'title'].includes(document.body.dataset.view) ? Math.min(0.9, scrollY / (innerHeight * 0.75)).toFixed(3) : 0);
 }, { passive: true });

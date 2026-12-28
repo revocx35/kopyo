@@ -1,5 +1,5 @@
 // Titles as pictures: posters, wide cards, logos, and the rows they stand in.
-import { art, dots, h, ico, plural, span } from './ui.js';
+import { TV, art, bitmap, dots, h, ico, plural, span } from './ui.js';
 
 export const isShow = t => t.kind === 'show', open = r => !['done', 'failed', 'cancelled'].includes(r.state);
 export const link = t => '#/title/' + encodeURIComponent(t.key), code = (s, e) => `S${s} E${e}`;
@@ -57,14 +57,16 @@ export const meta = t => h('small.facts', dots(t.year && String(t.year), isShow(
 export function logo(t) {
   const box = h('h1.logo', { 'aria-label': t.title }), words = () => { box.classList.add('words'); box.classList.toggle('long', t.title.length > 26); box.textContent = t.title; };
   if (!t.imdb) { words(); return box; }
+  const show = pic => { const c = letters(pic, pic.naturalWidth || pic.width, pic.naturalHeight || pic.height); if (c) box.replaceChildren(c); else words(); };
+  if (TV) { bitmap(art(t, 'logo')).then(pic => { show(pic); pic.close(); }).catch(words); return box; }
   const img = new Image();
   img.onerror = words;
-  img.onload = () => { const c = letters(img); if (c) box.replaceChildren(c); else words(); };
+  img.onload = () => show(img);
   img.src = art(t, 'logo');
   return box;
 }
-function letters(img) {
-  const k = Math.min(1, 240 / img.naturalWidth), w = Math.max(1, Math.round(img.naturalWidth * k)), hh = Math.max(1, Math.round(img.naturalHeight * k));
+function letters(img, wide, high) {
+  const k = Math.min(1, 240 / wide), w = Math.max(1, Math.round(wide * k)), hh = Math.max(1, Math.round(high * k));
   const small = h('canvas', { width: w, height: hh });
   small.width = w; small.height = hh;
   const x = small.getContext('2d', { willReadFrequently: true });
@@ -102,6 +104,7 @@ export function shelf(v, name, cards, { href, cls = '', note } = {}) {
   const arrow = (icon, label, way) => h('button.turn.' + icon, { type: 'button', tabindex: -1, 'aria-label': `${name}: ${label}`, hidden: true, onclick: () => turn(way) }, ico(icon));
   const prev = arrow('left', 'back', -1), next = arrow('right', 'more', 1);
   const sync = () => {
+    if (TV) { places.set(name, strip.scrollLeft); return; }        // no arrows there, and measuring in every frame costs
     const max = strip.scrollWidth - strip.clientWidth, x = strip.scrollLeft;
     prev.hidden = x < 8; next.hidden = x > max - 8;
     places.set(name, x);
@@ -112,7 +115,7 @@ export function shelf(v, name, cards, { href, cls = '', note } = {}) {
     faces().forEach((f, i) => { f.tabIndex = i ? -1 : 0; });
     requestAnimationFrame(() => { if (places.get(name)) strip.scrollLeft = places.get(name); sync(); });
   };
-  strip.addEventListener('focusin', e => { if (e.target.matches('.tile, .face')) faces().forEach(f => { f.tabIndex = f === e.target ? 0 : -1; }); });
+  if (!TV) strip.addEventListener('focusin', e => { if (e.target.matches('.tile, .face')) faces().forEach(f => { f.tabIndex = f === e.target ? 0 : -1; }); });
   strip.addEventListener('scroll', sync, { passive: true });
   const watch = new ResizeObserver(sync);
   watch.observe(strip);

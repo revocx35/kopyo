@@ -84,7 +84,7 @@ export async function home(v) {
   v.end(() => { near.disconnect(); clearTimeout(timer); });
 
   const pointed = e => { const el = canHover.matches && e.pointerType === 'mouse' && e.target.closest('.tile'); if (el?.what) { if (el !== pointed.on) { pointed.on = el; pick(el.what, scrollY > innerHeight * 0.6 ? 700 : 320); } } else { pointed.on = null; clearTimeout(timer); } };
-  const el = h('main.home', { onkeydown: arrows, onpointermove: pointed, onpointerleave: () => { pointed.on = null; clearTimeout(timer); }, onfocusin: e => { const x = e.target.matches(':focus-visible') && e.target.closest('.tile'); if (x?.what) pick(x.what, 200); } });
+  const el = h('main.home', { onkeydown: arrows, onpointermove: pointed, onpointerleave: () => { pointed.on = null; clearTimeout(timer); }, onfocusin: e => { const x = e.target.matches(':focus-visible') && e.target.closest('.tile'); if (x?.what) pick(x.what, TV ? 350 : 200); } });
 
   if (!d.total && !q.length) {
     v.enter(null);
