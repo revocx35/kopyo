@@ -128,3 +128,8 @@ dialog{position:fixed;top:0;bottom:0;left:0;right:0;margin:auto;height:fit-conte
 .step{display:flex;align-items:center;justify-content:space-between;padding-left:1rem}.step div{display:flex;align-items:center}.delay{justify-content:center;padding:0}.delay>*{margin:0 .25rem}.delay output{min-width:4.6rem;text-align:center}.nudge{background:var(--surf);font-size:1.15rem;width:3.6rem;border-radius:1.6rem}.fetch{padding:.3rem .6rem .6rem}.fetch select{width:100%;margin-bottom:.6rem}.menu .fetch .btn{justify-content:center;border-radius:9rem}
 .tap{position:absolute;z-index:3;top:50%;left:50%;width:6rem;height:6rem;margin:-3rem 0 0 -3rem;background:#fff;color:#111}
 .flash span{position:absolute;z-index:3;top:calc(50% - 3.4rem);width:6.8rem;height:6.8rem;border-radius:50%;background:#000a;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:600;font-size:1.1rem;opacity:0;animation:flash .6s}.flash .l{left:12%}.flash .r{right:12%}@keyframes flash{20%,60%{opacity:1}}
+
+.menu .step select{max-width:59%;margin:.2em 0}
+.player .cues[data-position=Top]{bottom:auto;top:6vh}
+.player:not(.idle) .cues[data-position=Top]{top:7rem;bottom:auto}
+.player .cues[data-position=Middle]{bottom:auto;top:50%;transform:translateY(-50%)}

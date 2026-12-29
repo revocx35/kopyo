@@ -222,7 +222,23 @@ export async function play(view, id, back) {
   const opt = (label, on, fn, note) => h('button.opt', { ...quietly, role: 'menuitemradio', 'aria-checked': String(on), onclick: fn }, ico('check'), h('span', label, note && h('small', note)));
   const step = (label, value, less, more) => h('.step', h('span', label), h('div', round('minus', `${label}: less`, less), h('span', value), round('plus', `${label}: more`, more)));
   let subSize = store.get('subsize', 1);
-  root.style.setProperty('--subsize', subSize);
+  const fonts = { Default: '', 'Sans serif': 'sans-serif', Serif: 'serif', Monospace: 'monospace', Cursive: 'cursive' };
+  const colors = { White: '#ffffff', Black: '#000000', Yellow: '#ffff00', Cyan: '#00ffff',
+    Green: '#00ff00', Red: '#ff0000', Blue: '#0000ff', Pink: '#ffa8d9' };
+  const defaults = { font: 'Default', text: 'White', background: 'Black', opacity: 67, position: 'Bottom',
+    Bold: false, Italic: false, Outline: false, Shadow: false };
+  let look = { ...defaults, ...store.get('captions', {}) };
+  function paint() {
+    root.style.setProperty('--subsize', subSize);
+    cueBox.dataset.position = look.position;
+    const alpha = Math.round(look.opacity * 2.55).toString(16).padStart(2, '0');
+    const shadows = look.Outline ? ['-.06em 0 black', '.06em 0 black', '0 -.06em black', '0 .06em black'] : [];
+    if (look.Shadow) shadows.push('.07em .07em .14em black');
+    Object.assign(cueText.style, { fontFamily: fonts[look.font], fontWeight: look.Bold ? '700' : '',
+      fontStyle: look.Italic ? 'italic' : '', color: colors[look.text], backgroundColor: colors[look.background] + alpha,
+      textShadow: shadows.join(',') || 'none' });
+  }
+  paint();
   const subName = x => [language(x.lang), x.forced && 'forced', x.hi && 'for the hard of hearing'].filter(Boolean).join(', ');
   // The menu is drawn anew after each choice, and what was pressed keeps the focus.
   function subMenu(el) {
@@ -233,7 +249,27 @@ export async function play(view, id, back) {
       el.scrollTop = keep;
       (was && [...el.querySelectorAll('button,select')].find(x => words(x) === was) || el.querySelector('[aria-checked=true]'))?.focus({ preventScroll: true, focusVisible: false });
     };
-    const size = by => { subSize = Math.max(0.5, Math.min(2.5, Math.round((subSize + by) * 10) / 10)); store.set('subsize', subSize); root.style.setProperty('--subsize', subSize); re(); };
+    const saveLook = () => {
+      store.set('subsize', subSize);
+      store.set('captions', look);
+      paint();
+    };
+    const size = by => {
+      subSize = Math.max(0.5, Math.min(2.5, Math.round((subSize + by) * 10) / 10));
+      saveLook(); re();
+    };
+    const choice = (label, key, options) => h('.step', h('span', label),
+      select(options, look[key], value => { look[key] = value; saveLook(); }, label));
+    const toggle = key => h('button.opt', { ...quietly, role: 'menuitemcheckbox', 'aria-checked': String(look[key]),
+      onclick: e => {
+        look[key] = !look[key];
+        e.currentTarget.setAttribute('aria-checked', String(look[key]));
+        saveLook();
+      } }, ico('check'), h('span', key));
+    const opacity = by => {
+      look.opacity = Math.max(0, Math.min(100, Math.round(look.opacity / 10 + by) * 10));
+      saveLook(); re();
+    };
     const nudge = by => h('button.round.nudge', { ...quietly, 'aria-label': `Show subtitles ${Math.abs(by)} seconds ${by < 0 ? 'earlier' : 'later'}`, onclick: () => { setDelay(delay + by); re(); } }, `${by < 0 ? '−' : '+'}${Math.abs(by)}`);
     const reach = (where, label) => opt(label, scope === where, () => { setDelay(delay, where); re(); });
     const inner = () => [h('h4', 'Subtitles'), opt('Off', !sub, () => { pickSub(null); re(); }),
@@ -241,7 +277,13 @@ export async function play(view, id, back) {
       sub?.source === 'net' && button('Wrong subtitles? Get others', b => act(b, async () => { const old = sub, n = picks; await post(`/api/media/${id}/subtitles/${old.ref}/another`); poll(old, old.lang, n); close(); }, 'Looking for another one'), 'quiet'),
       sub && [h('h4', 'Delay'), h('.step.delay', nudge(-0.5), nudge(-0.1), h('output', `${delay > 0 ? '+' : delay < 0 ? '−' : ''}${Math.abs(delay).toFixed(1)} s`), nudge(0.1), nudge(0.5)),
         m.kind === 'show' && [reach('episode', 'Only this episode'), reach('season', m.season ? `All of season ${m.season}` : 'All specials'), reach('show', 'The whole show')],
-        h('h4', 'Look'), step('Size', `${Math.round(subSize * 100)}%`, () => size(-0.1), () => size(0.1))],
+        h('h4', 'Look'), step('Size', `${Math.round(subSize * 100)}%`, () => size(-0.1), () => size(0.1)),
+        choice('Font', 'font', Object.keys(fonts)), choice('Text color', 'text', Object.keys(colors)),
+        choice('Background', 'background', Object.keys(colors)),
+        step('Opacity', `${look.opacity}%`, () => opacity(-1), () => opacity(1)),
+        choice('Position', 'position', ['Bottom', 'Middle', 'Top']),
+        ['Bold', 'Italic', 'Outline', 'Shadow'].map(toggle),
+        button('Reset appearance', () => { look = { ...defaults }; subSize = 1; saveLook(); re(); }, 'quiet')],
       m.key.startsWith('tt') && [h('h4', 'Download subtitles'), h('.fetch', select(Object.entries(m.names), wanted, x => { wanted = x; store.set('fetch', x); }, 'Language'), button(m.kind === 'show' ? 'Get for the whole show' : 'Download', download, '', 'down'))]];
     re();
   }

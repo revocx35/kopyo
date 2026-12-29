@@ -248,3 +248,8 @@ dialog h2{font-size:24px;line-height:1.2;font-weight:600;overflow-wrap:anywhere}
 /* short windows, and phones held sideways */
 @media(max-height:720px) and (min-width:701px){.hero{min-height:clamp(300px,calc(100svh - 250px),430px)}.logo{min-height:80px;margin-bottom:12px}.logo canvas{max-height:96px}.why{margin-bottom:8px}.hero .about{-webkit-line-clamp:2;margin-bottom:14px}.acts .btn{min-height:46px}.tpage>.info{min-height:0;padding-top:40px}}
 @media(prefers-reduced-motion:reduce){*,::before,::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}.wait{animation:spin 2s linear infinite!important}.flash span{opacity:0}}
+
+.menu .step select{max-width:59%;margin:.2em 0}
+.player .cues[data-position=Top]{bottom:auto;top:6vh}
+.player:not(.idle) .cues[data-position=Top]{top:90px;bottom:auto}
+.player .cues[data-position=Middle]{bottom:auto;top:50%;transform:translateY(-50%)}

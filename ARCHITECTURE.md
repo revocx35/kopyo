@@ -26,6 +26,8 @@ A session belongs to one player. Its ffmpeg is paused when far enough ahead, wat
 
 **Subtitles** come from files next to the video, text tracks inside it, and downloads. The page only gets plain cues as JSON.
 
+**Subtitle appearance** stays on each device. The web and TV players keep size in `kopyo.subsize` and the other choices in `kopyo.captions`. The Look menu styles the cue text, with placement on the outer box to clear the player controls. Reset leaves language and delay alone.
+
 **Delays** (`subtitle_delays`) belong to a person and a language, and to an episode, a season or a show; season or episode -1 means all of them. The narrowest one counts. Setting one for a season or a show removes that person's narrower ones, so it really counts everywhere; setting one for an episode is an exception and leaves the rest. When a fetched subtitle or the video itself is replaced, delays set for just that episode go. The player saves 0.6 seconds after the last press, and before the next episode asks.
 
 ## Jellyfin
