@@ -20,7 +20,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 4        # 276 tests, about 75 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 4        # 278 tests, about 75 s, needs ffmpeg and ffprobe
 /usr/local/bin/heavy node tests/captions.cjs  # 3 playback scenarios including selecting existing subtitles, with Playwright, Chromium and ffmpeg
 /usr/local/bin/heavy node tests/ui.cjs   # 3 browser scenarios, needs Playwright and Chromium
 .venv/bin/ruff check kopyo tests
@@ -51,7 +51,7 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - `/api/home` holds only the rows, `/api/library` every title (without descriptions). A new genre row is a line in `shelves.SHELVES`.
 - An `IntersectionObserver` reports changes only: after adding cards, observe again, or a wall stops loading for fast scrollers.
 - Home's rows use `content-visibility`: full page screenshots can show gaps that no visitor sees.
-- New or replaced movies with embedded text tracks go to `subtitle_extractions` immediately after probing. Keep background and playback extraction under the same per-file lock. Unchanged movies and episodes stay on demand.
+- New or replaced movies and TV episodes with embedded text tracks go to `subtitle_extractions` immediately after probing. Keep background and playback extraction under the same per-file lock. Unchanged files are never requeued on a scan.
 - The player's clock is `offset + video.currentTime`: the server starts a new stream at each far seek.
 - Cinemeta answers `/meta/movie/<id of a show>` with an invented film: the kind must match.
 - Native names and artwork are display-only. Country selection works without a TMDB token. Apply them to response cards, never to file matching or acquisition. Use art_variant in poster and logo URLs.

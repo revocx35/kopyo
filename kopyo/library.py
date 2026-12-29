@@ -88,7 +88,7 @@ class Library:
         self.last: dict = {"at": 0, "problems": [], "files": 0}
         self.known: Callable[[], Awaitable[dict[str, str]]] | None = None      # folder -> IMDb id, from Radarr/Sonarr
         self.by_name: Callable[[str, list[str], int], Awaitable[str]] | None = None     # kind, names, year -> IMDb id, from the same
-        self.on_movie: Callable[[int], None] | None = None
+        self.on_embedded_text: Callable[[int], None] | None = None
         self.on_scan: list[Callable[[], Awaitable[None]]] = []           # run first, e.g. subtitle files
         self.on_rematch: list[Callable[[list[int]], None]] = []               # told about media that turned out to be another title
         self.on_progress: list[Callable[[int, int, int, int], None]] = []      # told when somebody watched: user, title, season, episode
@@ -222,8 +222,8 @@ class Library:
                 return
             changed.append(mid)
             # Start before catalogue lookups, which may take longer than the scan itself.
-            if want == "movie" and self.on_movie and any(s["text"] for s in info.get("subs", [])):
-                self.on_movie(mid)
+            if self.on_embedded_text and any(s["text"] for s in info.get("subs", [])):
+                self.on_embedded_text(mid)
         await asyncio.gather(*(one(*f) for f in found))
         return changed
 

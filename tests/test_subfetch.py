@@ -402,7 +402,9 @@ def test_a_replaced_subtitle_forgets_its_episodes_delay(library, media, admin, s
     wait(lambda: tr() not in (None, ref))
     assert admin.get(f"/api/media/{mid}").json()["delays"] == {"en": {"seconds": 2, "scope": "episode"}}
 
-def test_movie_extracts_before_playback(admin, library, ctx, media, monkeypatch):
+
+@pytest.mark.parametrize("filename", ["movies/The Long Test (2014)/movie.mkv", "tv/The Test Show (2020)/S01E01.mkv"])
+def test_extracts_before_playback(admin, library, ctx, media, monkeypatch, filename):
     tracks = next(s for s in ctx.services if isinstance(s, Subs))
     original = tracks._ffmpeg
     calls = []
@@ -412,8 +414,7 @@ def test_movie_extracts_before_playback(admin, library, ctx, media, monkeypatch)
         return await original(*args, **kwargs)
 
     monkeypatch.setattr(tracks, "_ffmpeg", record)
-    path = media("movies/The Long Test (2014)/movie.mkv")
-    media("tv/The Test Show (2020)/S01E01.mkv")
+    path = media(filename)
     library.scan()
     mid = ctx.db.one("SELECT id FROM media WHERE path=?", (path,))["id"]
     wait(lambda: not ctx.db.one("SELECT * FROM subtitle_extractions"))
@@ -434,7 +435,8 @@ def test_movie_extracts_before_playback(admin, library, ctx, media, monkeypatch)
     assert len(list(tracks.cache.glob(f"{mid}-*.vtt"))) == 2
 
 
-def test_movie_extraction_resumes_after_restart(admin, library, ctx, media, monkeypatch):
+@pytest.mark.parametrize("filename", ["movies/The Long Test (2014)/movie.mkv", "tv/The Test Show (2020)/S01E01.mkv"])
+def test_extraction_resumes_after_restart(admin, library, ctx, media, monkeypatch, filename):
     tracks = next(s for s in ctx.services if isinstance(s, Subs))
     started = []
 
@@ -444,7 +446,7 @@ def test_movie_extraction_resumes_after_restart(admin, library, ctx, media, monk
 
     with monkeypatch.context() as patch:
         patch.setattr(tracks, "_ffmpeg", hold)
-        media("movies/The Long Test (2014)/movie.mkv")
+        media(filename)
         library.scan()
         wait(lambda: started)
         admin.portal.call(tracks.stop)

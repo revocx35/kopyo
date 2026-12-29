@@ -130,7 +130,7 @@ def create_app(settings: Settings, files: tls.TlsFiles, transport=None) -> FastA
     titles = meta.Meta(ctx)
     lib = library.Library(ctx, titles)
     player, tracks, marks = playback.Player(ctx), subs.Subs(ctx), markers.Markers(ctx)
-    lib.on_movie = tracks.prepare
+    lib.on_embedded_text = tracks.prepare
     lib.on_scan.append(tracks.sync_sidecars)
     lib.after_scan.append(marks.poke)
     def sessions_changed(section: str) -> None:

@@ -119,7 +119,7 @@ class Subs:
                     if not dest.exists():
                         path.rename(dest)
         await asyncio.to_thread(self.prune)
-        self.worker = asyncio.create_task(self._prepare_movies())
+        self.worker = asyncio.create_task(self._prepare_tracks())
 
     async def stop(self) -> None:
         if self.worker:
@@ -131,7 +131,7 @@ class Subs:
         self.ctx.db.x("INSERT OR REPLACE INTO subtitle_extractions VALUES (?, ?)", (media_id, time.time()))
         self.wake.set()
 
-    async def _prepare_movies(self) -> None:
+    async def _prepare_tracks(self) -> None:
         db = self.ctx.db
         while True:
             self.wake.clear()
@@ -146,7 +146,7 @@ class Subs:
                     await self._embedded(m)
             except Exception:
                 # Playback can still retry on demand. Cancellation leaves the job for the next start.
-                log.exception("preparing embedded subtitles for movie %d", mid)
+                log.exception("preparing embedded subtitles for media %d", mid)
             # A replacement can arrive while ffmpeg is reading the previous file.
             db.x("DELETE FROM subtitle_extractions WHERE media_id=? AND queued=?", (mid, job["queued"]))
 
