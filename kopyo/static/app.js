@@ -1,5 +1,5 @@
 // Start, sign-in, and which screen is shown. Screens return {el, stop?}; `view` gives them timers that end with them.
-import { TV, api, button, dimRoom, enter, field, fill, get, h, ico, me, plainRoom, post, toast, values } from './ui.js';
+import { TV, act, button, dimRoom, enter, field, fill, get, h, ico, me, plainRoom, post, toast, values } from './ui.js';
 import { ghosts, forgetPlaces } from './cards.js';
 import { home } from './home.js';
 import { browse, discover } from './browse.js';
@@ -29,7 +29,8 @@ const waiting = name => name === 'play' ? h('main.player', h('.wait')) : ['home'
 
 // Each entry of the browser's history has a number, so that going back leads to the same place on the page.
 history.scrollRestoration = 'manual';
-const heights = new Map();
+const visits = new Map();
+let preferences = {};
 let entry = 0, serial = Date.now();
 addEventListener('scroll', () => {
   if (TV && document.body.dataset.view !== 'title') return;      // nothing there depends on it
@@ -41,18 +42,23 @@ async function draw() {
   if (!me.user) return;
   const mine = ++drawing, [, name = 'home', arg = ''] = (location.hash || '#/home').split('/');
   const go = Object.hasOwn(SCREENS, name) && !(['admin', 'agents'].includes(name) && (TV || me.user.role !== 'admin')) ? name : 'home';
-  if (entry && shown?.ready) heights.set(entry, scrollY);
-  const back = heights.has(history.state?.n);
+  if (shown?.ready) {
+    visits.delete(entry);
+    visits.set(entry, { y: scrollY, state: shown.state });
+    // Discover keeps whole pages of results for instant Back navigation.
+    if (visits.size > 30) visits.delete(visits.keys().next().value);
+  }
+  const visit = visits.get(history.state?.n), back = !!visit;
   entry = history.state?.n || ++serial;
   history.replaceState({ n: entry }, '');
   shown?.stop();
   const timers = new Set();
   // A screen may still be loading when the next one is opened: what it does after that must have no effect.
-  const ends = new Set(), view = { alive: true, back,
+  const ends = new Set(), view = { alive: true, back, state: visit?.state || {}, preferences,
     every(ms, fn) { if (view.alive) { const t = setInterval(() => { if (!document.hidden) fn(); }, ms); timers.add(t); return () => { clearInterval(t); timers.delete(t); }; } return () => {}; },
     end(fn) { if (view.alive) ends.add(fn); else fn(); return () => ends.delete(fn); },
     enter(t, blur) { if (view.alive) enter(t, blur); }, name(s) { if (view.alive) document.title = `${s} · Kopyo`; } };
-  shown = { stop() { if (!view.alive) return; view.alive = false; timers.forEach(clearInterval); ends.forEach(f => f()); } };
+  shown = { state: view.state, stop() { if (!view.alive) return; view.alive = false; timers.forEach(clearInterval); ends.forEach(f => f()); } };
   document.querySelectorAll('dialog').forEach(d => d.close());
   if (go !== 'play') last = location.hash || '#/home';
   document.title = 'Kopyo';
@@ -71,7 +77,7 @@ async function draw() {
   } finally { clearTimeout(slow); }
   if (mine !== drawing || !el) return;
   put(el);
-  scrollTo(0, back ? heights.get(entry) : 0);
+  scrollTo(0, visit?.y || 0);
   dispatchEvent(new Event('scroll'));
   shown.ready = true;
   view.shown?.();
@@ -104,17 +110,25 @@ function gate(heading, text, fields, label, submit, extra) {
 }
 const NAME = { autocomplete: 'username', autocapitalize: 'none', maxlength: 64, required: true };
 
+function resetSession() {
+  shown?.stop(); shown = null; drawing++;
+  visits.clear(); preferences = {}; last = ''; forgetPlaces();
+  document.querySelectorAll('dialog').forEach(d => d.close());
+  me.user = null; me.csrf = '';
+  document.title = 'Kopyo';
+  document.body.dataset.view = 'gate';
+}
+
 export async function session() {
   let s;
   try { s = await get('/api/session'); } catch (e) {
+    resetSession();
     plainRoom();
     return fill(app, h('main.gate', h('form', h('span.brand', 'kopyo'), h('h1', 'No connection'), h('p', e.message), button('Try again', session, 'pri'))));
   }
+  if (!s.user || me.user?.id !== s.user.id) resetSession();
   me.csrf = s.csrf || ''; me.user = s.user || null; me.version = s.version || '';
   if (me.user) return draw();
-  shown?.stop(); shown = null; drawing++;
-  heights.clear(); forgetPlaces();         // the next person starts fresh
-  document.querySelectorAll('dialog').forEach(d => d.close());
   if (s.setup_needed) {
     if (s.setup_problem) return gate('Almost there', s.setup_problem, null, 'Try again', async () => {});
     return gate('Create the admin account', "You're the first one here, so this account runs the server. You can add everyone else later.",
@@ -125,7 +139,7 @@ export async function session() {
   if (s.totp_needed) {
     return gate('One more step', 'Enter the code from your authenticator app.',
       field('Code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', required: true, maxlength: 12 }), 'Continue', v => post('/api/login/totp', { code: v.code.replace(/\s/g, '') }),
-      button('Use another account', async () => { await api('POST', '/api/logout', {}); session(); }, 'quiet'));
+      button('Use another account', b => act(b, async () => { await post('/api/logout'); await session(); }), 'quiet'));
   }
   return gate('Welcome back', 'Sign in to keep watching.', [field('Username', 'username', NAME),
     field('Password', 'password', { type: 'password', autocomplete: 'current-password', required: true, maxlength: 256 })], 'Sign in', v => post('/api/login', v));

@@ -16,9 +16,11 @@ async function check(browser, width, tv) {
     const json = data => route.fulfill({ json: data });
     switch (url) {
       case '/api/session': return json({ user: { id: 1, username: 'Alex', role: 'member' } });
-      case '/api/media/1': return json({ key: 'l1', title: 'Film', duration: 60, now: Date.now() / 1000,
-        markers: {}, languages: ['en'], subtitles: [{ ref: 'one', lang: 'en', forced: false }], names: {}, delays: {} });
+      case '/api/media/1': return json({ key: 'tt1234567', title: 'Film', duration: 60, now: Date.now() / 1000,
+        markers: {}, languages: ['en'], subtitles: [{ ref: 'one', lang: 'en', forced: false },
+          { ref: 'e45', lang: 'tr', forced: false, source: 'video' }], names: { en: 'English', tr: 'Turkish' }, delays: {} });
       case '/api/media/1/subtitles/one': return json({ cues: [[0, 60, 'Hello']] });
+      case '/api/media/1/subtitles/e45': return json({ cues: [[0, 60, 'Merhaba']] });
       case '/api/play': return json({ id: 'test', audios: [], mode: 'direct', offset: 0, url: '/video' });
       case '/video': return route.fulfill({ contentType: 'video/webm', body: video });
       default:
@@ -57,6 +59,9 @@ async function check(browser, width, tv) {
   await page.getByText('Reset appearance').click();
   assert.equal((await style())[5], 0);
   assert.equal((await style())[6], false);
+  await page.locator('.fetch select').selectOption('tr');
+  await page.locator('.fetch button').click();
+  await page.locator('.cues span', { hasText: 'Merhaba' }).waitFor();
   assert.deepEqual(errors, []);
   await page.close();
 }

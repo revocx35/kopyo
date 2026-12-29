@@ -6,6 +6,7 @@ browser never talks to these services itself."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -19,12 +20,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 
 from .ctx import Ctx
+from .native import PUBLIC_HEADERS, Native
 from .net import RemoteError, client, fetch
 
 log = logging.getLogger("kopyo.meta")
 API = "https://v3-cinemeta.strem.io"
 API_HOSTS = {"v3-cinemeta.strem.io", "cinemeta-catalogs.strem.io", "cinemeta-live.strem.io"}
-IMG_HOSTS = {"images.metahub.space", "episodes.metahub.space", "image.tmdb.org", "artworks.thetvdb.com", "live.metahub.space"}
+IMG_HOSTS = {"upload.wikimedia.org", "static.tvmaze.com", "images.metahub.space", "episodes.metahub.space", "image.tmdb.org", "artworks.thetvdb.com", "live.metahub.space"}
 IMDB = re.compile(r"^tt\d{5,10}$")
 GENRES = ["Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy", "History",
           "Horror", "Mystery", "Romance", "Sci-Fi", "Thriller", "War", "Western"]
@@ -96,6 +98,7 @@ class Meta:
     def __init__(self, ctx: Ctx):
         self.ctx = ctx
         self.http = client(ctx)
+        self.native = Native(ctx, self.http, self._json)
         self.slots = asyncio.Semaphore(8)
         self.locks: dict[str, asyncio.Lock] = {}
         self.img_dir = Path(ctx.settings.cache) / "img"
@@ -117,6 +120,7 @@ class Meta:
 
     async def stop(self) -> None:
         self._task.cancel()
+        await self.native.stop()
         await self.http.aclose()
 
     def _lock(self, key: str) -> asyncio.Lock:
@@ -220,13 +224,14 @@ class Meta:
             except OSError:
                 try:
                     async with self.slots:
-                        code, _h, body = await fetch(self.http, url, IMG_HOSTS, 15_000_000)
+                        headers = PUBLIC_HEADERS if url.startswith("https://upload.wikimedia.org/") else None
+                        code, _h, body = await fetch(self.http, url, IMG_HOSTS, 15_000_000, headers=headers)
                 except RemoteError as e:
                     raise HTTPException(502, "The picture can't be loaded right now.") from e
                 if code != 200 or not sniff(body):
                     if len(self.missing) > 20_000:
                         self.missing.clear()
-                    self.missing[name] = time.time() + (24 * HOUR if code in (200, 403, 404) else 300)
+                    self.missing[name] = time.time() + (24 * HOUR if code in (200, 404) else 300)
                     raise HTTPException(404)
                 await asyncio.to_thread(self._store, p, body)
         return body, sniff(body)
@@ -265,8 +270,22 @@ def register(app: FastAPI, ctx: Ctx, meta: Meta) -> None:
         sizes = {"poster": "poster/medium", "backdrop": "background/medium", "logo": "logo/medium"}
         if not IMDB.match(imdb) or what not in sizes:
             raise HTTPException(404)
+        native = meta.native.cached(imdb)
+        path = native.get(what)
+        if path:
+            try:
+                url = f"https://image.tmdb.org/t/p/w500{path}" if path.startswith("/") else path
+                body, kind = await meta.image("native-" + hashlib.sha256(url.encode()).hexdigest(), url)
+                return Response(body, media_type=kind, headers=keep)
+            except HTTPException:
+                pass
+        if native and native.get("title") and what == "logo":
+            # Let the clients render the original name instead of an English wordmark.
+            raise HTTPException(404, headers={"Cache-Control": "private, max-age=300"})
         body, kind = await meta.image(f"{imdb}-{what}", f"https://images.metahub.space/{sizes[what]}/{imdb}/img")
-        return Response(body, media_type=kind, headers=keep)
+        # A transient error must not pin a fallback cover to the native URL for a month.
+        headers = {"Cache-Control": "private, max-age=300"} if path else keep
+        return Response(body, media_type=kind, headers=headers)
 
     @app.get("/api/img/{imdb}/{season}/{episode}")
     async def still(imdb: str, season: int, episode: int):

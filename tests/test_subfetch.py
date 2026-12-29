@@ -1,3 +1,4 @@
+import asyncio
 import os
 import random
 import subprocess
@@ -7,7 +8,7 @@ import httpx
 import pytest
 
 from kopyo.subfetch import align, drop_ours, fits, group_of, publish, score, source_of, to_srt
-from kopyo.subs import cues
+from kopyo.subs import Subs, cues
 
 MOVIE, SHOW = "tt0000001", "tt0000002"
 
@@ -400,3 +401,54 @@ def test_a_replaced_subtitle_forgets_its_episodes_delay(library, media, admin, s
     assert admin.post(f"/api/media/{mid}/subtitles/{ref}/another").status_code == 200
     wait(lambda: tr() not in (None, ref))
     assert admin.get(f"/api/media/{mid}").json()["delays"] == {"en": {"seconds": 2, "scope": "episode"}}
+
+def test_movie_extracts_before_playback(admin, library, ctx, media, monkeypatch):
+    tracks = next(s for s in ctx.services if isinstance(s, Subs))
+    original = tracks._ffmpeg
+    calls = []
+
+    async def record(*args, **kwargs):
+        calls.append(args)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(tracks, "_ffmpeg", record)
+    path = media("movies/The Long Test (2014)/movie.mkv")
+    media("tv/The Test Show (2020)/S01E01.mkv")
+    library.scan()
+    mid = ctx.db.one("SELECT id FROM media WHERE path=?", (path,))["id"]
+    wait(lambda: not ctx.db.one("SELECT * FROM subtitle_extractions"))
+    cached = list(tracks.cache.glob(f"{mid}-*.vtt"))
+    assert len(cached) == 1 and "Hello" in cached[0].read_text()
+    library.scan()
+    ref = next(t["ref"] for t in tracks.tracks(mid) if t["source"] == "video")
+    assert admin.get(f"/api/media/{mid}/subtitles/{ref}").json()["cues"][0][2] == "Hello there"
+    assert len(calls) == 1
+
+    # A replacement can preserve the timestamp but have a different size.
+    stamp = os.stat(path).st_mtime
+    with open(path, "ab") as f:
+        f.write(bytes(32))
+    os.utime(path, (stamp, stamp))
+    library.scan()
+    wait(lambda: len(calls) == 2 and not ctx.db.one("SELECT * FROM subtitle_extractions"))
+    assert len(list(tracks.cache.glob(f"{mid}-*.vtt"))) == 2
+
+
+def test_movie_extraction_resumes_after_restart(admin, library, ctx, media, monkeypatch):
+    tracks = next(s for s in ctx.services if isinstance(s, Subs))
+    started = []
+
+    async def hold(*args, **kwargs):
+        started.append(True)
+        await asyncio.Event().wait()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tracks, "_ffmpeg", hold)
+        media("movies/The Long Test (2014)/movie.mkv")
+        library.scan()
+        wait(lambda: started)
+        admin.portal.call(tracks.stop)
+    assert ctx.db.one("SELECT * FROM subtitle_extractions")
+    admin.portal.call(tracks.start)
+    wait(lambda: not ctx.db.one("SELECT * FROM subtitle_extractions"))
+    assert any("Hello" in p.read_text() for p in tracks.cache.glob("*.vtt"))

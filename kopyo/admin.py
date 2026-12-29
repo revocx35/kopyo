@@ -6,18 +6,19 @@ from collections.abc import Callable
 
 from fastapi import FastAPI, HTTPException
 
-from . import config
+from . import config, native
 from .ctx import Ctx, validate
 from .library import root_problem
+from .net import RemoteError
 
-SECTIONS = {"radarr": config.Arr, "sonarr": config.Arr, "qbittorrent": config.Qbit, "jellyfin": config.Jellyfin,
+SECTIONS = {"native": config.Native, "radarr": config.Arr, "sonarr": config.Arr, "qbittorrent": config.Qbit, "jellyfin": config.Jellyfin,
             "handoff": config.Handoff,
             "subtitles": config.Subtitles, "playback": config.Playback, "security": config.Security}
 
 
 def register(app: FastAPI, ctx: Ctx, changed: list[Callable[[str], None]]) -> None:
     def view() -> dict:
-        return config.redact(ctx.cfg) | {"languages": config.LANGS, "media_roots": ctx.settings.media_roots}
+        return config.redact(ctx.cfg) | {"countries": config.COUNTRIES, "languages": config.LANGS, "media_roots": ctx.settings.media_roots}
 
     def saved(section: str) -> dict:
         ctx.store.save()
@@ -40,7 +41,16 @@ def register(app: FastAPI, ctx: Ctx, changed: list[Callable[[str], None]]) -> No
         # secrets are left out here, so that merge_secrets decides whether a stored one may be kept
         new = {k: v for k, v in old.items() if k not in config.SECRET_FIELDS} | {k: v for k, v in body.items() if v is not None}
         new = config.merge_secrets(new, old)
-        setattr(ctx.cfg, section, validate(SECTIONS[section], new))
+        if section == "native" and body.get("token") == "":
+            new["token"] = ""
+        settings = validate(SECTIONS[section], new)
+        if section == "native" and settings.token and settings.token != old["token"]:
+            try:
+                await native.request(app.state.meta.http, settings.token, "authentication")
+            except (RemoteError, ValueError) as e:
+                raise HTTPException(422, "Could not verify the TMDB read token. Check the token and try again.") from e
+            app.state.meta.native.retry = 0
+        setattr(ctx.cfg, section, settings)
         return saved(section)
 
     @app.put("/api/admin/libraries")

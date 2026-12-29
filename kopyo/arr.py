@@ -116,6 +116,12 @@ class Arr:
                 self._list = (time.monotonic(), whose, items)
             return items
 
+    async def original(self, imdb: str) -> str:
+        hit = next((i for i in await self._recent_items() if i.get("imdbId") == imdb), None)
+        if not hit:
+            hit = await self._lookup(imdb, 0)
+        return str(hit.get("originalTitle") or "") if hit.get("imdbId") == imdb else ""
+
     async def details(self, imdb: str) -> dict | None:
         """A title in the catalogue's shape (see meta.card), from what the service knows about it."""
         hit = next((i for i in await self._recent_items() if i.get("imdbId") == imdb), None)

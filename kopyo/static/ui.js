@@ -71,7 +71,12 @@ export async function api(method, path, body, opts = {}) {
     if (e.name === 'AbortError') throw e;
     throw new ApiError("Kopyo can't be reached. Check your connection.", 0);
   }
-  const data = await r.json().catch(() => ({}));
+  let data;
+  try { data = await r.json(); } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    if (r.ok) throw new ApiError('Kopyo did not return data. Reload the page to check your sign-in.', 0);
+    data = {};
+  }
   if (r.ok) return data;
   if (r.status === 401 && me.user) me.lost();
   throw new ApiError(typeof data.detail === 'string' ? data.detail : `Something went wrong (${r.status}).`, r.status);
@@ -99,10 +104,12 @@ export function dialog(title, ...kids) {
   if (d.contains(document.activeElement) && document.activeElement.closest('.dhead')) (d.querySelector('input:not([type=checkbox]),select,.formend button') || d).focus({ focusVisible: false });
   return d;
 }
-export function ask(title, text, yes, cls = 'pri') {
+export function ask(title, text, yes, cls = 'pri', no = 'Cancel') {
   return new Promise(done => {
     let answer = false;
-    const d = dialog(title, h('p', text), h('.formend', button(yes, () => { answer = true; d.close(); }, cls), button('Cancel', () => d.close(), 'quiet')));
+    const cancel = button(no, () => d.close(), 'quiet');
+    const d = dialog(title, h('p', text), h('.formend', button(yes, () => { answer = true; d.close(); }, cls), cancel));
+    cancel.focus();
     d.addEventListener('close', () => done(answer));
   });
 }
@@ -134,7 +141,7 @@ export const language = code => { try { return code ? cap(names?.of(code) || cod
 
 // -- the room: a full-screen picture whose dark tone colours the page ----------------------------------------------
 const room = document.getElementById('room'), tones = new Map(), NEUTRAL = '#141a1c';
-export const art = (t, what) => t?.imdb ? `/api/img/${t.imdb}/${what}` : '';
+export const art = (t, what) => t?.imdb ? `/api/img/${t.imdb}/${what}` + (t.art_variant && what !== 'backdrop' ? '?v=' + t.art_variant : '') : '';
 function tone(img) {
   try {
     const c = document.createElement('canvas'), w = c.width = 24, x = (c.height = 14, c.getContext('2d', { willReadFrequently: true }));

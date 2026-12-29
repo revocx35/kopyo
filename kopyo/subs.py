@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import contextlib
 import html
 import logging
 import os
@@ -100,15 +101,54 @@ class Subs:
         self.locks: dict[int, asyncio.Lock] = {}
         self.slots = asyncio.Semaphore(2)              # ffmpeg reading whole files
         self.waiting = 0
+        self.wake = asyncio.Event()
+        self.worker: asyncio.Task | None = None
 
     async def start(self) -> None:
         self.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
         for p in self.cache.glob("*.part.*"):
             p.unlink(missing_ok=True)                  # from a crash
+        # Keep previously extracted tracks when upgrading to size-aware cache names.
+        for path in self.cache.glob("*.vtt"):
+            match = re.fullmatch(r"(\d+)-(\d+)-(\d+)\.vtt", path.name)
+            if match:
+                mid, stamp, index = match.groups()
+                row = self.ctx.db.one("SELECT size FROM media WHERE id=? AND CAST(mtime AS INTEGER)=?", (mid, int(stamp)))
+                if row:
+                    dest = self.cache / f"{mid}-{stamp}-{row['size']}-{index}.vtt"
+                    if not dest.exists():
+                        path.rename(dest)
         await asyncio.to_thread(self.prune)
+        self.worker = asyncio.create_task(self._prepare_movies())
 
     async def stop(self) -> None:
-        pass
+        if self.worker:
+            self.worker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.worker
+
+    def prepare(self, media_id: int) -> None:
+        self.ctx.db.x("INSERT OR REPLACE INTO subtitle_extractions VALUES (?, ?)", (media_id, time.time()))
+        self.wake.set()
+
+    async def _prepare_movies(self) -> None:
+        db = self.ctx.db
+        while True:
+            self.wake.clear()
+            job = db.one("SELECT * FROM subtitle_extractions ORDER BY queued LIMIT 1")
+            if not job:
+                await self.wake.wait()
+                continue
+            mid = job["media_id"]
+            m = db.one("SELECT * FROM media WHERE id=? AND gone=0", (mid,))
+            try:
+                if m:
+                    await self._embedded(m)
+            except Exception:
+                # Playback can still retry on demand. Cancellation leaves the job for the next start.
+                log.exception("preparing embedded subtitles for movie %d", mid)
+            # A replacement can arrive while ffmpeg is reading the previous file.
+            db.x("DELETE FROM subtitle_extractions WHERE media_id=? AND queued=?", (mid, job["queued"]))
 
     def prune(self, cap: int = 300 * 1024 ** 2) -> None:
         """Extracted tracks can always be made again: keep the newest."""
@@ -197,28 +237,35 @@ class Subs:
             else:
                 raw = await self.ctx.fs(read_small, path, self.ctx.anchors, wait=30)
             return await asyncio.to_thread(lambda: cues(decode(raw, language)))
-        index = int(ref[1:])
+        out = await self._embedded(m, int(ref[1:]))
+        return await asyncio.to_thread(lambda: cues(read_small(str(out), [(str(self.cache), [str(self.cache)])]).decode(errors="replace")))
+
+    async def _embedded(self, m: dict, index: int | None = None) -> Path:
+        media_id = m["id"]
         info = loads(m["probe"], {})
         text = [s["index"] for s in info.get("subs", []) if s["text"]]
-        if index not in text:
+        if not text or (index is not None and index not in text):
             raise HTTPException(404)
-        out = self.cache / f"{media_id}-{int(m['mtime'])}-{index}.vtt"
+        paths = {i: self.cache / f"{media_id}-{int(m['mtime'])}-{m['size']}-{i}.vtt" for i in text}
+        out = paths[index if index is not None else text[0]]
         async with self.locks.setdefault(media_id, asyncio.Lock()):
-            if not out.exists():
+            if not out.exists() or (index is None and not all(p.exists() for p in paths.values())):
                 # reading a text track means reading the whole file once, so take all of them in that one pass
                 tmp = {i: self.cache / f"{media_id}-{i}.part.vtt" for i in text}
                 args = [x for i in text for x in ("-map", f"0:{i}", "-fs", str(MAX_FILE), "-f", "webvtt", str(tmp[i]))]
                 try:
                     async with self.ctx.opened(m["path"]) as fd:
                         await self._ffmpeg("-y", *source(m["path"], fd), *args, timeout=900, fd=fd)
+                    if not self.ctx.db.one("SELECT id FROM media WHERE id=? AND gone=0 AND mtime=? AND size=?",
+                                           (media_id, m["mtime"], m["size"])):
+                        raise HTTPException(404)
                     for i, p in tmp.items():
-                        p.replace(self.cache / f"{media_id}-{int(m['mtime'])}-{i}.vtt")
+                        p.replace(paths[i])
                 finally:
                     for p in tmp.values():
                         p.unlink(missing_ok=True)
                 await asyncio.to_thread(self.prune)
-        return await asyncio.to_thread(lambda: cues(read_small(str(out), [(str(self.cache), [str(self.cache)])]).decode(errors="replace")))
-
+        return out
 
     # -- delays: each person's own, per language ------------------------------------------------------
     def delays(self, uid: int, m: dict) -> dict[str, dict]:
@@ -276,11 +323,14 @@ def register(app: FastAPI, ctx: Ctx, subs: Subs) -> None:
             raise HTTPException(404, "That file is gone.")
         nxt = db.one("SELECT id, season, episode FROM media WHERE gone=0 AND title_id=? AND (season, episode) > (?, ?) ORDER BY season, episode, size DESC LIMIT 1",
                      (m["title_id"], m["season"], max(m["episode"], m["episode_end"]))) if m["kind"] == "show" else None
-        return {"media_id": media_id, "now": time.time(), "key": m["imdb"] or f"l{m['title_id']}", "title": m["title"], "kind": m["kind"], "season": m["season"],
+        out = {"media_id": media_id, "now": time.time(), "key": m["imdb"] or f"l{m['title_id']}", "title": m["title"], "kind": m["kind"], "season": m["season"],
                 "episode": m["episode"], "duration": m["duration"], "subtitles": subs.tracks(media_id), "delays": subs.delays(request.state.user["id"], m),
                 "markers": {r["kind"]: [r["start"], r["end"]] for r in db.q("SELECT * FROM markers WHERE media_id=?", (media_id,))},
                 "next": {"media_id": nxt["id"], "season": nxt["season"], "episode": nxt["episode"]} if nxt else None,
                 "skip_mode": ctx.cfg.playback.skip_mode, "languages": ctx.cfg.subtitles.languages, "names": LANGS}
+
+        app.state.meta.native.apply(out)
+        return out
 
     @app.put("/api/media/{media_id}/delay")
     async def delay(media_id: int, body: Delay, request: Request):

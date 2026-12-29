@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, field_validator
 
 from .adm.config import AdmConfig
+from .countries import COUNTRIES
 
 log = logging.getLogger("kopyo.config")
 SECRET_FIELDS = {"api_key", "password", "token"}
@@ -169,7 +170,20 @@ class Security(BaseModel):
     session_absolute_days: int = Field(default=60, ge=1, le=365)
 
 
+class Native(BaseModel):
+    countries: list[str] = Field(default_factory=list, max_length=249)
+    token: str = Field(default="", max_length=2048, pattern=r"^[A-Za-z0-9._-]*$")
+
+    @field_validator("countries")
+    @classmethod
+    def codes(cls, countries):
+        if any(c not in COUNTRIES for c in countries):
+            raise ValueError("Choose two-letter country codes")
+        return list(dict.fromkeys(countries))
+
+
 class Config(BaseModel):
+    native: Native = Field(default_factory=Native)
     version: int = 1
     libraries: list[Library] = Field(default_factory=list, max_length=20)
     radarr: Arr = Field(default_factory=Arr)

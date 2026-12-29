@@ -75,7 +75,8 @@ def client(ctx, **kw) -> httpx.AsyncClient:
                              headers={"User-Agent": UA, "Accept-Encoding": "gzip"} | kw.pop("headers", {}), trust_env=False, **kw)
 
 
-async def fetch(http: httpx.AsyncClient, url: str, hosts: set[str], limit: int, total: float = 60) -> tuple[int, httpx.Headers, bytes]:
+async def fetch(http: httpx.AsyncClient, url: str, hosts: set[str], limit: int, total: float = 60,
+                *, headers: dict | None = None) -> tuple[int, httpx.Headers, bytes]:
     """GET an https URL whose host, and every redirect's host, is in `hosts`."""
     async def go() -> tuple[int, httpx.Headers, bytes]:
         at = url
@@ -83,7 +84,7 @@ async def fetch(http: httpx.AsyncClient, url: str, hosts: set[str], limit: int, 
             u = urlsplit(at)
             if u.scheme != "https" or u.hostname not in hosts or u.port not in (None, 443):
                 raise BadAnswer("it points to an unexpected address")
-            async with http.stream("GET", at) as r:
+            async with http.stream("GET", at, headers=headers if at == url else None) as r:
                 if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
                     at = urljoin(at, r.headers["location"])
                     continue

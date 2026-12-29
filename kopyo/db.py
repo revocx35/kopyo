@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS media (
   probe TEXT NOT NULL DEFAULT '', added REAL NOT NULL, markers_at REAL NOT NULL DEFAULT 0,
   gone REAL NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS media_title ON media(title_id, season, episode);
+CREATE TABLE IF NOT EXISTS subtitle_extractions (
+  media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, queued REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS markers (
   media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK (kind IN ('intro','credits')),
   start REAL NOT NULL, "end" REAL NOT NULL, source TEXT NOT NULL, PRIMARY KEY (media_id, kind));

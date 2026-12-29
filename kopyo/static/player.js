@@ -4,8 +4,8 @@ import { TV, act, api, button, clock, dots, fill, get, h, ico, language, post, s
 const TYPES = { h264: 'avc1.640029', hevc: 'hvc1.1.6.L120.90', hevc10: 'hvc1.2.4.L153.B0', av1: 'av01.0.08M.08', av110: 'av01.0.12M.10', vp9: 'vp09.00.40.08', vp910: 'vp09.02.41.10', ac3: 'ac-3', eac3: 'ec-3', opus: 'opus', flac: 'fLaC' };
 function caps() {
   const v = document.createElement('video'), ms = window.ManagedMediaSource || window.MediaSource, ok = t => ms ? ms.isTypeSupported(t) : v.canPlayType(t) !== '';
-  // the TV's Chromium 85 says it plays Opus, but fails on the MP4 pieces that ffmpeg makes today: without it the server sends AAC
-  const out = Object.entries(TYPES).filter(([k, c]) => !(TV && k === 'opus') && ok(`${/ac3|opus|flac/.test(k) ? 'audio' : 'video'}/mp4; codecs="${c}"`)).map(([k]) => k);
+  // Tizen can report support for the audio alone and still reject it in the combined fMP4 stream. Ask for AAC.
+  const out = Object.entries(TYPES).filter(([k, c]) => !(TV && (k === 'opus' || k === 'eac3')) && ok(`${/ac3|opus|flac/.test(k) ? 'audio' : 'video'}/mp4; codecs="${c}"`)).map(([k]) => k);
   if (v.canPlayType('audio/mpeg')) out.push('mp3');
   // older TVs do not know the question: there the app on the TV answers it (tv.js)
   if (matchMedia('(dynamic-range: high)').matches || document.documentElement.hasAttribute('data-hdr')) out.push('hdr');
@@ -36,9 +36,14 @@ export async function play(view, id, back) {
   const track = h('.track', { role: 'slider', tabindex: 0, 'aria-label': 'Position', 'aria-valuemin': 0 }, bufEl, segs, fillEl, knob, tip);
   const tNow = h('span', clock(start)), tEnd = h('span', clock(dur)), quietly = { type: 'button' };
   const round = (icon, label, fn) => h('button.round', { ...quietly, 'aria-label': label, title: label, onclick: fn }, ico(icon));
-  const toggle = round('pause', 'Pause', () => pp()), mute = round(video.muted ? 'mute' : 'vol', 'Sound', () => { video.muted = !video.muted; });
+  const sound = () => {
+    if (!video.volume) { video.volume = 0.5; video.muted = false; }
+    else video.muted = !video.muted;
+  };
+  const toggle = round('pause', 'Pause', () => pp());
+  const mute = round(video.muted || !video.volume ? 'mute' : 'vol', 'Sound', sound);
   mute.classList.add('mute');
-  const volume = h('input.vol', { type: 'range', min: 0, max: 1, step: 0.05, value: video.volume, 'aria-label': 'Volume', oninput: () => { video.volume = Number(volume.value); video.muted = false; } });
+  const volume = h('input.vol', { type: 'range', min: 0, max: 1, step: 0.05, value: video.muted ? 0 : video.volume, 'aria-label': 'Volume', oninput: () => { video.volume = Number(volume.value); video.muted = false; } });
   const canFull = document.fullscreenEnabled || document.webkitFullscreenEnabled, full = round('full', 'Full screen', () => fullscreen());
   const bCc = round('cc', 'Subtitles', () => pop(bCc, subMenu)), bSound = round('sound', 'Sound track', () => pop(bSound, soundMenu)), bGear = round('gear', 'Quality', () => pop(bGear, qualityMenu));
   const goNext = () => { if (m.next) leave('#/play/' + m.next.media_id, true); }, foot = h('footer', h('.time', tNow, track, tEnd), h('.ctl', toggle, round('b10', 'Back 10 seconds', () => jump(-10)), round('f10', 'Forward 10 seconds', () => jump(10)),
@@ -175,7 +180,7 @@ export async function play(view, id, back) {
   const paused = () => { const p = !run; toggle.replaceChildren(ico(p ? 'play' : 'pause')); toggle.setAttribute('aria-label', p ? 'Play' : 'Pause'); toggle.title = p ? 'Play' : 'Pause'; awake(); };
   video.addEventListener('play', () => { run = true; bigPlay.hidden = true; paused(); });
   video.addEventListener('pause', () => { if (hold) return; run = false; paused(); if (!leaving) save(); });
-  video.addEventListener('volumechange', () => { mute.replaceChildren(ico(video.muted || !video.volume ? 'mute' : 'vol')); volume.value = video.muted ? 0 : video.volume; store.set('volume', video.volume || 0.5); store.set('muted', video.muted); });
+  video.addEventListener('volumechange', () => { mute.replaceChildren(ico(video.muted || !video.volume ? 'mute' : 'vol')); volume.value = video.muted ? 0 : video.volume; store.set('volume', video.volume); store.set('muted', video.muted); });
   video.addEventListener('ended', () => {
     if (dur && now() < dur - 30) return again();                  // a stream that ended too early
     over = true; watched = dur; save(dur);
@@ -289,15 +294,21 @@ export async function play(view, id, back) {
   }
   // what to offer: what was asked for last, the server's languages, the viewer's own
   let wanted = [store.get('fetch', ''), ...m.languages, navigator.language.slice(0, 2), 'en'].find(l => m.names[l] && !here(l)) || Object.keys(m.names).find(l => !here(l)) || 'en';
-  function here(l) { return m.subtitles.some(x => x.lang === l && !x.forced); }
+  function here(l) { return m.subtitles.find(x => x.lang === l && !x.forced && !x.hi) || m.subtitles.find(x => x.lang === l && !x.forced); }
   // For a show always every season and episode, this one first.
   const download = b => act(b, async () => {
-    const l = wanted, n = picks, show = m.kind === 'show', missing = !here(l), a = await post(`/api/titles/${m.key}/subtitles`, { languages: [l], first: id });
+    const l = wanted, n = picks, show = m.kind === 'show', track = here(l), missing = !track;
+    if (track) {
+      pickSub(track);
+      close();
+      if (!show) return;
+    }
+    const a = await post(`/api/titles/${m.key}/subtitles`, { languages: [l], first: id });
     const others = a.queued - (missing ? 1 : 0), name = m.names[l] || language(l);
     if (missing) poll(null, l, n);
     toast(!a.queued ? `${name} is already there${show ? ' for every episode' : ''}` : !show ? `Looking for ${name} subtitles` :
       `Looking for ${name} subtitles for ${missing ? `this episode${others ? ` and ${others} more` : ''}` : `${others} ${others === 1 ? 'episode' : 'episodes'}`}`);
-    close();
+    if (missing) close();
   });
 
   // -- the delay: kept by the server for this person, one per language, for an episode, a season or the show
@@ -326,12 +337,36 @@ export async function play(view, id, back) {
   }
 
   let picks = 0;                                                  // the viewer's own choices: a late find must not undo them
+  let selection = 0;
   async function pickSub(x, quiet) {
+    const mine = ++selection, current = () => view.alive && mine === selection;
     if (!quiet) picks++;
     sub = x; cues = []; useDelay(); cueBox.hidden = true;
     if (!quiet) store.set('sub', x ? { lang: x.lang, hi: x.hi, forced: x.forced } : null);
     if (!x) return;
-    try { const d = await get(`/api/media/${id}/subtitles/${x.ref}`); if (sub === x) cues = d.cues; } catch (e) { if (sub === x) { sub = null; toast(e.message); } }
+    const embedded = x.source === 'video', name = m.names[x.lang] || language(x.lang);
+    const loading = embedded && setTimeout(() => {
+      if (current()) toast(`Preparing ${name} subtitles. Large videos can take a few minutes.`);
+    }, 1200);
+    try {
+      // A proxy may time out while the server is still extracting the tracks into its cache.
+      for (let attempt = 0; current(); attempt++) {
+        try {
+          const d = await get(`/api/media/${id}/subtitles/${x.ref}`);
+          if (!current()) return;
+          cues = d.cues;
+          showCue(now());
+          if (!cues.length) toast(`No captions found in this ${name} track`);
+          else if (embedded && !quiet) toast(`${name} subtitles are on`);
+          return;
+        } catch (e) {
+          if (!embedded || e.code !== 504 || attempt >= 14) throw e;
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+      }
+    } catch (e) {
+      if (current()) { sub = null; toast(e.message); }
+    } finally { if (loading) clearTimeout(loading); }
   }
   // A fetched subtitle appears a few seconds later: look for it for a minute.
   function poll(old, lang, chosen) {
@@ -368,6 +403,7 @@ export async function play(view, id, back) {
   const keys = e => {
     if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
     if (e.target.tagName === 'SELECT' && e.key !== 'Escape') return awake();
+    if (e.target === volume && /^(Arrow|Home|End|Page)/.test(e.key)) return awake();
     const k = e.key.toLowerCase(), onButton = e.target.closest?.('button') && (k === ' ' || k === 'enter');
     if (onButton) return awake();
     if (menu && /^(arrow(up|down)|home|end)$/.test(k)) {
@@ -375,12 +411,11 @@ export async function play(view, id, back) {
       e.preventDefault();
       return all[k === 'home' ? 0 : k === 'end' ? all.length - 1 : (at + (k === 'arrowdown' ? 1 : -1) + all.length) % all.length]?.focus({ focusVisible: true });
     }
-    const slider = e.target === volume;
-    const f = { ' ': pp, k: pp, arrowleft: () => !slider && jump(-10), arrowright: () => !slider && jump(10), j: () => jump(-10), l: () => jump(10), arrowup: () => vol(0.1), arrowdown: () => vol(-0.1),
-      f: () => canFull && fullscreen(), m: () => { video.muted = !video.muted; }, c: () => pickSub(sub ? null : prefer() || m.subtitles[0] || null), n: () => m.next && goNext(), s: () => skipBox.firstChild?.click(),
+    const f = { ' ': pp, k: pp, arrowleft: () => jump(-10), arrowright: () => jump(10), j: () => jump(-10), l: () => jump(10), arrowup: () => vol(0.1), arrowdown: () => vol(-0.1),
+      f: () => canFull && fullscreen(), m: sound, c: () => pickSub(sub ? null : prefer() || m.subtitles[0] || null), n: () => m.next && goNext(), s: () => skipBox.firstChild?.click(),
       escape: () => { if (menu) close(true); else if (!document.fullscreenElement) leave(back); }, home: () => seek(0) }[k];
     if (!f) return;
-    if (!slider || !k.startsWith('arrow')) e.preventDefault();
+    e.preventDefault();
     f(); awake();
   };
   const vol = by => { video.volume = Math.max(0, Math.min(1, video.volume + by)); video.muted = false; };
@@ -397,7 +432,7 @@ export async function play(view, id, back) {
     if (root.classList.contains('idle')) awake(); else { clearTimeout(idleTimer); if (!video.paused) root.classList.add('idle'); }
   });
   video.addEventListener('dblclick', e => { if (canFull && matchMedia('(hover: hover)').matches) { e.preventDefault(); fullscreen(); } });
-  const remote = { play: pp, pause: pp, seekbackward: () => jump(-10), seekforward: () => jump(10), nexttrack: m.next ? goNext : null, seekto: d => seek(d.seekTime) };
+  const remote = { play: () => { if (!run) pp(); }, pause: () => { if (run) pp(); }, seekbackward: () => jump(-10), seekforward: () => jump(10), nexttrack: m.next ? goNext : null, seekto: d => seek(d.seekTime) };
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: ep?.name || m.title, artist: m.kind === 'show' ? m.title : '', artwork: m.key.startsWith('tt') ? [{ src: `/api/img/${m.key}/poster` }] : [] });
     for (const [k, f] of Object.entries(remote)) try { navigator.mediaSession.setActionHandler(k, f); } catch { /* not known here */ }
@@ -423,7 +458,7 @@ export async function play(view, id, back) {
     awake(); loop();
     begin(start).then(() => {
       const last = store.get('sub', undefined), spoken = s?.audios.find(a => a.index === audio)?.lang;
-      if (last !== null && !(last === undefined && spoken && spoken === m.languages[0])) { const x = prefer(); if (x) pickSub(x, true); }
+      if (!picks && last !== null && !(last === undefined && spoken && spoken === m.languages[0])) { const x = prefer(); if (x) pickSub(x, true); }
     });
   };
   return root;

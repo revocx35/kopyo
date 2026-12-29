@@ -50,6 +50,7 @@ class Acquire:
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         adm.jobs.on_finish = lambda _jid: self.wake()
+        meta.native.radarr = self.arrs["movie"]
         lib.known, lib.by_name, meta.spare = self.known, self.by_name, self.details
 
     async def start(self) -> None:
@@ -529,6 +530,7 @@ class Acquire:
         if admin:
             who = self.ctx.db.one("SELECT username FROM users WHERE id=?", (r["user_id"],)) if r["user_id"] else None
             out |= {"user": who["username"] if who else "", "jobs": d.get("adm_jobs", [])}
+        self.meta.native.apply(out)
         return out
 
 
@@ -578,6 +580,7 @@ def register(app: FastAPI, ctx: Ctx, acq: Acquire) -> None:
                 size = len(cards)
         except RemoteError as e:
             raise HTTPException(502, "Discover can't be loaded right now.") from e
+        await meta.native.display(cards)
         return {"titles": badges(cards), "next": skip + size if size else None, "genres": GENRES}
 
     @app.get("/api/search")
@@ -590,6 +593,7 @@ def register(app: FastAPI, ctx: Ctx, acq: Acquire) -> None:
         if not lists:
             raise HTTPException(502, "Search does not work right now.")
         mixed = [c for i in range(max(map(len, lists))) for x in lists for c in x[i:i + 1]]
+        await meta.native.display(mixed[:60], timeout=4)
         return {"titles": badges(mixed[:60])}
 
     @app.get("/api/requests")

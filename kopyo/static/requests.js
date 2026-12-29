@@ -21,7 +21,7 @@ export function requestButtons(r, changed) {
   if (open(r)) {
     return h('.line', admin && r.state === 'adm' && !r.direct && go('Take back from ADM', () => post(`/api/admin/requests/${r.id}/back`)),
       admin && ['searching', 'downloading', 'importing'].includes(r.state) && button('Give to ADM', b => giveToAdm(r, changed, b)),
-      button('Cancel', async b => { if (await ask(`Cancel ${r.title}?`, 'The unfinished download is removed.', 'Cancel download')) act(b, async () => { await del(`/api/requests/${r.id}`); await changed(); }); }, 'quiet'));
+      button('Cancel', async b => { if (await ask(`Cancel ${r.title}?`, 'The unfinished download is removed.', 'Cancel download', 'pri', 'Keep downloading')) act(b, async () => { await del(`/api/requests/${r.id}`); await changed(); }); }, 'quiet'));
   }
   return h('.line', r.state !== 'done' && go('Try again', () => post(`/api/requests/${r.id}/retry`)), go('Remove from list', () => del(`/api/requests/${r.id}`), 'quiet'));
 }

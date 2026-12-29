@@ -88,6 +88,7 @@ class Library:
         self.last: dict = {"at": 0, "problems": [], "files": 0}
         self.known: Callable[[], Awaitable[dict[str, str]]] | None = None      # folder -> IMDb id, from Radarr/Sonarr
         self.by_name: Callable[[str, list[str], int], Awaitable[str]] | None = None     # kind, names, year -> IMDb id, from the same
+        self.on_movie: Callable[[int], None] | None = None
         self.on_scan: list[Callable[[], Awaitable[None]]] = []           # run first, e.g. subtitle files
         self.on_rematch: list[Callable[[list[int]], None]] = []               # told about media that turned out to be another title
         self.on_progress: list[Callable[[int, int, int, int], None]] = []      # told when somebody watched: user, title, season, episode
@@ -213,11 +214,16 @@ class Library:
                     db.update("media", old["id"], title_id=tid, **row)
                     for t in ("markers", "fingerprints"):
                         db.x(f"DELETE FROM {t} WHERE media_id=?", (old["id"],))
-                    changed.append(old["id"])
+                    mid = old["id"]
                 else:
-                    changed.append(db.insert("media", title_id=tid, path=path, added=time.time(), **row))
+                    mid = db.insert("media", title_id=tid, path=path, added=time.time(), **row)
             except sqlite3.IntegrityError:
                 log.warning("%s changed while it was being added", os.path.basename(path))
+                return
+            changed.append(mid)
+            # Start before catalogue lookups, which may take longer than the scan itself.
+            if want == "movie" and self.on_movie and any(s["text"] for s in info.get("subs", [])):
+                self.on_movie(mid)
         await asyncio.gather(*(one(*f) for f in found))
         return changed
 
@@ -413,7 +419,7 @@ class Match(BaseModel):
 def register(app: FastAPI, ctx: Ctx, lib: Library) -> None:
     db, meta = ctx.db, lib.meta
 
-    def newest_first(uid: int) -> dict[str, dict]:
+    async def newest_first(uid: int) -> dict[str, dict]:
         """Every title in the library once. `seen` is a film this person finished. For shows it would take a question for
         each of them, so shows never have it."""
         done = {r["title_id"] for r in db.q("SELECT p.title_id FROM progress p JOIN titles t ON t.id=p.title_id "
@@ -423,12 +429,13 @@ def register(app: FastAPI, ctx: Ctx, lib: Library) -> None:
                       "WHERE newest IS NOT NULL ORDER BY newest DESC, t.id DESC"):
             c = lib.card(t) | {"newest": t["newest"], "seen": t["id"] in done}
             cards.setdefault(c["key"], c)["seen"] |= c["seen"]
+        await meta.native.display(list(cards.values()))
         return cards
 
     @app.get("/api/home")
     async def home(request: Request):
         uid = request.state.user["id"]
-        cards = newest_first(uid)
+        cards = await newest_first(uid)
         keep = {r["key"]: r["at"] for r in db.q(
             "SELECT CASE WHEN t.imdb<>'' THEN t.imdb ELSE 'l'||t.id END AS key, MAX(p.updated) AS at FROM progress p JOIN titles t "
             "ON t.id=p.title_id WHERE p.user_id=? GROUP BY key ORDER BY at DESC LIMIT 60", (uid,))}
@@ -445,7 +452,7 @@ def register(app: FastAPI, ctx: Ctx, lib: Library) -> None:
     @app.get("/api/library")
     async def everything(request: Request):
         """All titles by name, for the Movies and Shows pages. Without the long texts: a big library is a big answer."""
-        cards = sorted(newest_first(request.state.user["id"]).values(), key=lambda c: meta_sort(c["title"]))
+        cards = sorted((await newest_first(request.state.user["id"])).values(), key=lambda c: meta_sort(c["title"]))
         return {"titles": [{k: v for k, v in c.items() if k != "overview"} | {"shelves": shelves.shelves_of(c)} for c in cards],
                 "shelves": {k: name for k, (name, _words) in shelves.SHELVES.items()}}
 
@@ -453,7 +460,7 @@ def register(app: FastAPI, ctx: Ctx, lib: Library) -> None:
     async def similar(key: str, request: Request):
         if not KEY.match(key):
             raise HTTPException(404, "No such title.")
-        cards, rows = newest_first(request.state.user["id"]), lib.titles_of(key)
+        cards, rows = await newest_first(request.state.user["id"]), lib.titles_of(key)
         own = cards.get(key) or (lib.card(rows[0]) if rows else None)
         if not own and key.startswith("tt"):
             with contextlib.suppress(RemoteError):
@@ -491,6 +498,7 @@ def register(app: FastAPI, ctx: Ctx, lib: Library) -> None:
         if out["kind"] == "movie":
             p = seen.get((0, 0)) or {}
             out |= {"watched": bool(p.get("watched")), "position": p.get("position", 0)}
+        await meta.native.display([out], timeout=4)
         return out
 
     @app.post("/api/progress")

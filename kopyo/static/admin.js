@@ -16,14 +16,14 @@ export async function admin(v) {
   const quietly = (section, change) => save(section, change).catch(e => { toast(e.message); });
   const left = h('div'), right = h('div');
   left.append(...[downloads(v), playing(v), library(v, cfg, lib), people(v)].filter(Boolean));
-  right.append(...[connections(v, cfg, save), handoff(cfg, quietly, save), subtitles(v, cfg, save), playback(v, cfg, quietly, save), server(cfg, quietly)]);
+  right.append(...[connections(v, cfg, save), handoff(cfg, quietly, save), nativeTitles(cfg, save), subtitles(v, cfg, save), playback(v, cfg, quietly, save), server(cfg, quietly)]);
   return h('main.adm', h('.phead', h('h1', 'Admin')), left, right);
 }
 
 // -- downloads ------------------------------------------------------------------------------------------------------
 function downloads(v) {
   const now = h('.jobs'), old = h('.jobs'), rest = h('details.old', h('summary', ''), old), el = panel('Downloads', now, rest);
-  const row = r => h('article.job', h('a.pic', { href: '#/title/' + r.key, tabindex: -1, 'aria-hidden': 'true' }, frame({ kind: r.kind, title: r.title, key: r.key, imdb: r.key })), h('div', h('h4', h('a', { href: '#/title/' + r.key }, r.title), h('small', [seasonsText(r), r.user && `for ${r.user}`].filter(Boolean).join(', '))),
+  const row = r => h('article.job', h('a.pic', { href: '#/title/' + r.key, tabindex: -1, 'aria-hidden': 'true' }, frame({ ...r, imdb: r.key })), h('div', h('h4', h('a', { href: '#/title/' + r.key }, r.title), h('small', [seasonsText(r), r.user && `for ${r.user}`].filter(Boolean).join(', '))),
     live(r) ? [route(r), h('.bar', h('i', { width: `${r.progress * 100}%` }))] : h('p' + (r.state === 'failed' ? '.warn' : ''), `${STATE[r.state]}, ${ago(r.finished)}`), h('p', live(r) ? status(r) : r.note), h('.line', [...requestButtons(r, load).childNodes], button('Details', () => story(r), 'quiet'))));
   let was = '';
   const load = async () => {
@@ -199,6 +199,34 @@ function handoff(cfg, quietly, save) {
     ', or nothing is found within ', sel(near(MINUTES, c.notfound_minutes, x => `${x} minutes`), 'notfound_minutes', 'Time without a result'), ', ADM looks for a better copy.'),
   addSwitch('Let ADM take over', c.enabled, on => save('handoff', { enabled: on }), 'Off: only when an admin asks for it'),
   addSwitch('Hand back if ADM finds nothing better', c.give_back, on => save('handoff', { give_back: on }), 'The download goes on in qBittorrent'), addSwitch('Keep the slow download running meanwhile', c.keep_slow, on => save('handoff', { keep_slow: on })));
+}
+
+function nativeTitles(cfg, save) {
+  const codes = Object.keys(cfg.countries);
+  const name = c => c === 'TR' ? 'Türkiye (Turkey)' : cfg.countries[c];
+  const chips = h('.chips'), token = h('div');
+  const change = countries => act(null, async () => { await save('native', { countries }); show(); });
+  function show() {
+    const { countries, token_set } = cfg.native;
+    const available = codes.filter(c => !countries.includes(c)).sort((a, b) => name(a).localeCompare(name(b)));
+    let pick = available.includes('TR') ? 'TR' : available[0];
+    fill(chips, countries.map(c => h('button.chip', { type: 'button', 'aria-label': 'Remove ' + name(c),
+      onclick: () => change(countries.filter(x => x !== c)) }, name(c), ico('close'))),
+      pick && h('.line', select(available.map(c => [c, name(c)]), pick, x => { pick = x; }, 'Country'),
+        button('Add', () => change([...countries, pick]), '', 'plus')));
+    const form = h('form.stack', { onsubmit: e => {
+      e.preventDefault();
+      act(form.querySelector('button.btn'), async () => { await save('native', { token: values(form).token.trim() }); show(); });
+    } }, field('TMDB API Read Access Token (optional)', 'token', { type: 'password', autocomplete: 'new-password', required: true,
+      placeholder: token_set ? 'Saved. Type to replace it' : 'Optional for extra artwork' }, 'From your TMDB account under Settings, API'),
+      h('.formend', h('button.btn', 'Save token')));
+    fill(token, form, token_set && button('Remove token', () => act(null, async () => {
+      await save('native', { token: '' }); show();
+    }), 'quiet'));
+  }
+  show();
+  return panel('Native titles and artwork', h('p', 'For movies and shows from these countries, everyone sees the original title and matching posters and logos when available. Remove all countries to turn this off.'),
+    chips, h('small', 'Sources include Wikidata, Wikipedia and TVMaze. A TMDB token adds original-language artwork and logos.'), token, h('small', 'This product uses the TMDB API but is not endorsed or certified by TMDB.'));
 }
 
 function subtitles(v, cfg, save) {

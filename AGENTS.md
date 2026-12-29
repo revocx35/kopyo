@@ -20,8 +20,9 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 4        # 268 tests, about 75 s, needs ffmpeg and ffprobe
-/usr/local/bin/heavy node tests/captions.cjs  # 3 playback scenarios with Playwright, Chromium and ffmpeg
+.venv/bin/python -m pytest -q -n 4        # 276 tests, about 75 s, needs ffmpeg and ffprobe
+/usr/local/bin/heavy node tests/captions.cjs  # 3 playback scenarios including selecting existing subtitles, with Playwright, Chromium and ffmpeg
+/usr/local/bin/heavy node tests/ui.cjs   # 3 browser scenarios, needs Playwright and Chromium
 .venv/bin/ruff check kopyo tests
 KOPYO_DATA_DIR=./dev KOPYO_MEDIA_ROOTS=/path/to/media .venv/bin/python -m kopyo      # https://127.0.0.1:8460
 docker compose up -d --build
@@ -50,8 +51,10 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - `/api/home` holds only the rows, `/api/library` every title (without descriptions). A new genre row is a line in `shelves.SHELVES`.
 - An `IntersectionObserver` reports changes only: after adding cards, observe again, or a wall stops loading for fast scrollers.
 - Home's rows use `content-visibility`: full page screenshots can show gaps that no visitor sees.
+- New or replaced movies with embedded text tracks go to `subtitle_extractions` immediately after probing. Keep background and playback extraction under the same per-file lock. Unchanged movies and episodes stay on demand.
 - The player's clock is `offset + video.currentTime`: the server starts a new stream at each far seek.
 - Cinemeta answers `/meta/movie/<id of a show>` with an invented film: the kind must match.
+- Native names and artwork are display-only. Country selection works without a TMDB token. Apply them to response cards, never to file matching or acquisition. Use art_variant in poster and logo URLs.
 - Titles without a match have keys like `l12` and no artwork.
 - `hls.min.js` is the *light* build: no alternative audio or subtitle tracks, the server handles those.
 - `kopyo/security.py` and `kopyo/adm/` have siblings in the owner's ADM and telerouter projects: a security fix here probably belongs there too.
@@ -63,7 +66,7 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - Several agents on one host are several machine entries, each with its own tunnel port (picked when none is given).
 - The Android app is its own repo, `kopyo_android`. It uses the same API with the same cookie and CSRF token: a changed answer or a new screen here must reach it too. The page itself must also work at phone width.
 - A select in the player's menu needs its own keys: `player.js` leaves them alone while it has the focus.
-- The TV page does not claim Opus: Chromium 85 fails on it in the MP4 pieces that today's ffmpeg makes. The server sends AAC instead.
+- The TV page does not claim Opus or E-AC-3: Chromium 85 can reject them in the MP4 pieces that today's ffmpeg makes. The server sends AAC instead.
 - `offline.mtime` and `size` pin the original a phone is fetching: when the file is replaced, the rest of it would not fit, so the job ends with a 404 and the phone starts again.
 - **A change to a screen changes the TV too.** Samsung TVs from 2022 run Chromium 85 and never get a newer one: check `/tv` for new classes (they need a rule in `tv.css`), new kinds of controls (`CAN` in `tv.js`), and new browser functions (`compat.js`). No `color-mix`, `inset`, `aspect-ratio`, `:has` or `:focus-visible` in `tv.css`; `test_tv.py` checks that.
 - In `tv.css`, animate only `transform` and `opacity`. No CSS masks, blurred shadows or colour transitions on anything large, and no custom property that changes on `body`: each made the real TV stutter. `test_tv.py` checks the worst of these.
