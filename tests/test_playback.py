@@ -404,3 +404,22 @@ def test_subtitle_delay_for_an_episode_a_season_or_the_show(admin, member, libra
     put((1, 1), 4, "episode")
     admin.app.state.fetcher.media_changed([ids[1, 1]])
     assert seen()[0] == (0.5, "show")
+
+
+def test_full_sbs():
+    raw = {"video": {"width": 3840, "height": 1080, "rotation": 0, "codec": "hevc", "index": 3,
+                     "hdr": False, "interlaced": False}, "audio": [], "container": "mp4"}
+    path = "episode.3D.FULL-SBS.HEVC.mkv"
+    info = transcode.for_display(raw, path)
+    assert transcode.for_display(raw, "wide.mkv") is raw
+    assert raw["video"]["width"] == 3840
+    plan = transcode.plan(info, {"hevc"})
+    assert (plan.mode, plan.height) == ("transcode", 1080)
+    for gpu in [Gpu(), Gpu("vaapi"), Gpu("nvenc")]:
+        live = transcode.command("ffmpeg", path, info, plan, 17, "/tmp", gpu)
+        offline = transcode.file_command("ffmpeg", path, info, 720, False, None, "out.mp4", gpu)
+        for cmd, w, h in [(live, 1920, 1080), (offline, 1280, 720)]:
+            vf = cmd[cmd.index("-vf") + 1]
+            assert vf.startswith("crop=iw/2:ih:0:0,setsar=1,")
+            assert f"scale={w}:{h}" in vf or f"scale_vaapi=w={w}:h={h}" in vf
+            assert "-hwaccel" not in cmd

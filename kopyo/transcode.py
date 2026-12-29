@@ -6,6 +6,7 @@ from __future__ import annotations
 import glob
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 
 from .probe import ProbeError, run, source
@@ -78,13 +79,22 @@ def video_ok(v: dict, caps: set[str]) -> str:
     return "" if codec and need in caps else f"{v['codec'].upper()} is not supported by this browser"
 
 
+def for_display(info: dict, path: str) -> dict:
+    """Full SBS packs two full-resolution views together. Keep the stored probe intact."""
+    v = info["video"]
+    if (v["width"] >= 3 * v["height"] and not v["rotation"]
+            and re.search(r"(?i)(?<![a-z0-9])(?:full[ ._-]?sbs|fsbs)(?![a-z0-9])", os.path.basename(path))):
+        return info | {"video": v | {"width": v["width"] // 2, "full_sbs": True}}
+    return info
+
+
 def plan(info: dict, caps: set[str], max_height: int = 0, audio: int | None = None) -> Plan:
     v = info["video"]
     tracks = info["audio"]
     a = next((t for t in tracks if t["index"] == audio), None) or next((t for t in tracks if t["default"]), None) or (tracks[0] if tracks else None)
     aidx = a["index"] if a else None
     src_h = source_height(v)
-    why = video_ok(v, caps)
+    why = "Side by side 3D" if v.get("full_sbs") else video_ok(v, caps)
     if not why and max_height and src_h > max_height:
         why = f"quality set to {max_height}p"
     aac_ok = not a or a["codec"] == "aac" and a["channels"] <= 6 and a.get("profile", "") in ("", "LC", "HE-AAC", "HE-AACv2") or a["codec"] in ("ac3", "eac3", "opus", "flac", "mp3") and a["codec"] in caps
@@ -107,17 +117,21 @@ def _convert(v: dict, height: int, kbit: int, gpu: Gpu, hevc: bool = False, stea
     """(options before the input, video options) for converting to H.264 or HEVC at most `kbit` strong. `steady` aims for
     the same average on the processor as on a GPU, so that the size of the file is known beforehand."""
     w, h = _scale(v["width"], v["height"], height)
+    # Some files signal half-width pixels for the pair. Each individual view has square pixels.
+    crop = ["crop=iw/2:ih:0:0", "setsar=1"] if v.get("full_sbs") else []
     limit = ["-maxrate", f"{kbit}k", "-bufsize", f"{kbit * 2}k"]
     mean = ["-b:v", f"{kbit * 3 // 4}k"]
     keys = ["-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT})"]
     name, profile = ("hevc", ["-profile:v", "main", "-tag:v", "hvc1"]) if hevc else ("h264", ["-profile:v", "high"])
     if gpu.kind == "vaapi" and not v["rotation"]:
         # what the GPU can't decode arrives as normal frames: hwupload takes those, GPU frames pass through
-        vf = ["format=nv12|p010|vaapi", "hwupload", *(["deinterlace_vaapi"] if v["interlaced"] else []),
+        vf = [*crop, "format=nv12|p010|vaapi", "hwupload", *(["deinterlace_vaapi"] if v["interlaced"] else []),
               *(["tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709"] if v["hdr"] else []), f"scale_vaapi=w={w}:h={h}:format=nv12"]
-        return (["-init_hw_device", f"vaapi=va:{gpu.device}", "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi",
+        # Crop decoded frames before upload. Hardware frames can ignore the crop rectangle.
+        decode = [] if crop else ["-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi"]
+        return (["-init_hw_device", f"vaapi=va:{gpu.device}", *decode,
                  "-filter_hw_device", "va"], ["-c:v", f"{name}_vaapi", *profile, *mean, *limit, *keys, "-vf", ",".join(vf)])
-    vf = ["bwdif"] if v["interlaced"] else []
+    vf = crop + (["bwdif"] if v["interlaced"] else [])
     if v["hdr"]:
         vf += ["zscale=t=linear:npl=100", "format=gbrpf32le", "zscale=p=bt709", "tonemap=hable:desat=0", "zscale=t=bt709:m=bt709:r=tv"]
     vf += [f"scale={w}:{h}", "format=yuv420p"]

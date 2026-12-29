@@ -130,6 +130,7 @@ class Offline:
             if not info or j["gone"]:
                 self._end(j["id"], "failed", error="That file is not there any more.")
                 continue
+            info = transcode.for_display(info, j["path"])
             need = reserve(transcode.file_size(info, j["height"], j["codec"] == "hevc"))
             if not need or need > self.room:                # the admin made the room smaller meanwhile
                 self._end(j["id"], "failed", error="The server has too little room set aside for this size. Try a smaller one.")
@@ -238,7 +239,7 @@ def register(app: FastAPI, ctx: Ctx, off: Offline) -> None:
         info = loads(m["probe"], None) if m else None
         if not m or not info:
             raise HTTPException(404, "That file is not there any more.")
-        return m, info
+        return m, transcode.for_display(info, m["path"])
 
     def view(j: dict) -> dict:
         now = j["id"] == off.now and j["state"] == "converting"

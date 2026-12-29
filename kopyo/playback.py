@@ -362,7 +362,7 @@ def register(app: FastAPI, ctx: Ctx, player: Player) -> None:
                 "url": f"/api/play/{s.id}/file" if direct else f"/api/play/{s.id}/{s.gen}/index.m3u8", "height": s.plan.height, "on": s.on,
                 "reason": s.plan.reason, "audio": s.plan.audio, "max_height": s.max_height,
                 "audios": [{k: a[k] for k in ("index", "lang", "title", "channels", "codec")} for a in s.info["audio"]],
-                "source_height": max(s.info["video"]["height"], round(s.info["video"]["width"] * 9 / 16))}
+                "source_height": transcode.source_height(s.info["video"])}
 
     def find(sid: str, request: Request) -> Session:
         s = player.sessions.get(sid)
@@ -377,6 +377,7 @@ def register(app: FastAPI, ctx: Ctx, player: Player) -> None:
         info = loads(m["probe"], None) if m else None
         if not m or not info or m["gone"] or not await there(m["path"]):
             raise HTTPException(404, "That file is not there any more.")
+        info = transcode.for_display(info, m["path"])
         caps = set(body.caps) & CAPS
         plan = transcode.plan(info, caps, body.max_height, body.audio)
         mine = sorted((s for s in player.sessions.values() if s.user["id"] == request.state.user["id"]), key=lambda s: s.seen)
