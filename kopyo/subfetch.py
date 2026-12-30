@@ -25,6 +25,7 @@ from . import files
 from .config import LANGS
 from .ctx import Ctx
 from .db import loads
+from .languages import shown
 from .library import KEY, Library
 from .net import BadAnswer, RemoteError, client, fetch
 from .probe import ProbeError, lang, source
@@ -537,8 +538,8 @@ def register(app: FastAPI, ctx: Ctx, f: Fetcher) -> None:
     def status(media: list[dict]) -> dict:
         have = f.have(media)
         asked = {r["lang"] for r in f._of(have, "SELECT media_id, lang FROM subtitle_jobs WHERE wanted>0")}
-        codes = list(dict.fromkeys(ctx.cfg.subtitles.languages + sorted((set().union(*have.values()) | asked) & set(LANGS))))
-        return {"languages": f.progress(media, codes), "names": LANGS, "trouble": f.trouble}
+        codes = list(dict.fromkeys(ctx.cfg.subtitles.languages + sorted((set().union(*have.values()) | asked) & set(shown(ctx.cfg)))))
+        return {"languages": f.progress(media, codes), "names": shown(ctx.cfg), "trouble": f.trouble}
 
     @app.get("/api/titles/{key}/subtitles")
     async def title_status(key: str):

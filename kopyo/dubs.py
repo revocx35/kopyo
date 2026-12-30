@@ -12,7 +12,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import files
+from . import files, languages
 from .config import LANGS
 from .ctx import Ctx
 from .db import loads
@@ -177,8 +177,9 @@ class Dubs:
             })
         return out
 
-    def public_tracks(self, media_id: int) -> list[dict]:
-        return [{k: a[k] for k in ("index", "lang", "title", "channels", "codec", "source")} for a in self.tracks(media_id)]
+    def public_tracks(self, media_id: int, playing: int | None = None) -> list[dict]:
+        return [{k: a[k] for k in ("index", "lang", "title", "channels", "codec", "source")}
+                for a in languages.sound(self.ctx.cfg, self.tracks(media_id), playing)]
 
     def with_dubs(self, media_id: int, info: dict) -> dict:
         return info | {"audio": self.tracks(media_id, info.get("audio") or [])}
@@ -373,11 +374,13 @@ def register(app: FastAPI, ctx: Ctx, dubs: Dubs) -> None:
         return await dubs.request_dub(request.state.user, key, body.lang, body.first, body.scope)
 
     @app.get("/api/media/{media_id}/dubs")
-    async def media_dubs(media_id: int):
+    async def media_dubs(media_id: int, request: Request):
         m = ctx.db.one("SELECT id, title_id FROM media WHERE id=? AND gone=0", (media_id,))
         if not m:
             raise HTTPException(404, "That file is gone.")
-        return {"audios": dubs.public_tracks(media_id), "active": dubs.active_jobs(media_id, m["title_id"])}
+        mine = [s for s in app.state.player.sessions.values() if s.user["id"] == request.state.user["id"] and s.media["id"] == media_id]
+        playing = max(mine, key=lambda s: s.seen).plan.audio if mine else None
+        return {"audios": dubs.public_tracks(media_id, playing), "active": dubs.active_jobs(media_id, m["title_id"])}
 
     @app.delete("/api/admin/dubs/{dub_id}")
     async def delete_dub(dub_id: int):

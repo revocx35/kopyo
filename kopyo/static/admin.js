@@ -225,7 +225,7 @@ function nativeTitles(cfg, save) {
     }), 'quiet'));
   }
   show();
-  return panel('Native titles and artwork', h('p', 'For movies and shows from these countries, everyone sees the original title and matching posters and logos when available. Remove all countries to turn this off.'),
+  return panel('Native titles and artwork', h('p', 'For movies and shows from these countries, everyone sees the original title and matching posters and logos when available. The subtitle and sound menus show only English and the languages of these countries. Remove all countries to turn this off.'),
     chips, h('small', 'Sources include Wikidata, Wikipedia and TVMaze. A TMDB token adds original-language artwork and logos.'), token, h('small', 'This product uses the TMDB API but is not endorsed or certified by TMDB.'));
 }
 

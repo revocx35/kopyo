@@ -20,7 +20,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import transcode
+from . import languages, transcode
 from .ctx import Ctx
 from .db import loads
 from .playback import FileReplaced, Player, drain, stream_file
@@ -275,7 +275,7 @@ def register(app: FastAPI, ctx: Ctx, off: Offline) -> None:
         return {"media_id": media_id, "duration": info["duration"], "smaller": choices(info, m["size"], off.player.gpu, off.room),
                 "original": {"size": m["size"], "height": transcode.source_height(v), "codec": v["codec"], "bits": v["bits"], "hdr": v["hdr"],
                              "container": info["container"]},
-                "audios": [{k: a[k] for k in ("index", "lang", "title", "channels", "codec", "default")} | {"source": a.get("source", "video")} for a in info["audio"]]}
+                "audios": [{k: a[k] for k in ("index", "lang", "title", "channels", "codec", "default")} | {"source": a.get("source", "video")} for a in languages.sound(ctx.cfg, info["audio"])]}
 
     @app.get("/api/offline")
     async def mine(request: Request):

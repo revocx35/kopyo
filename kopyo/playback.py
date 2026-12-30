@@ -22,7 +22,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import transcode
+from . import languages, transcode
 from .ctx import Ctx
 from .db import loads
 from .probe import ProbeError, run, source
@@ -364,7 +364,7 @@ def register(app: FastAPI, ctx: Ctx, player: Player) -> None:
         return {"id": s.id, "mode": s.plan.mode, "offset": 0 if direct else s.offset, "duration": s.info["duration"],
                 "url": f"/api/play/{s.id}/file" if direct else f"/api/play/{s.id}/{s.gen}/index.m3u8", "height": s.plan.height, "on": s.on,
                 "reason": s.plan.reason, "audio": s.plan.audio, "max_height": s.max_height,
-                "audios": [{k: a[k] for k in ("index", "lang", "title", "channels", "codec")} | {"source": a.get("source", "video")} for a in s.info["audio"]],
+                "audios": [{k: a[k] for k in ("index", "lang", "title", "channels", "codec")} | {"source": a.get("source", "video")} for a in languages.sound(ctx.cfg, s.info["audio"], s.plan.audio)],
                 "source_height": transcode.source_height(s.info["video"])}
 
     def find(sid: str, request: Request) -> Session:

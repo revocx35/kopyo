@@ -18,6 +18,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from . import languages
 from .config import LANGS
 from .ctx import Ctx
 from .db import loads
@@ -326,10 +327,10 @@ def register(app: FastAPI, ctx: Ctx, subs: Subs) -> None:
         dubs_svc = getattr(app.state, "dubs", None)
         dubs_ok = bool(dubs_svc and dubs_svc.can_request(request.state.user)[0])
         out = {"media_id": media_id, "now": time.time(), "key": m["imdb"] or f"l{m['title_id']}", "title": m["title"], "kind": m["kind"], "season": m["season"],
-                "episode": m["episode"], "duration": m["duration"], "subtitles": subs.tracks(media_id), "delays": subs.delays(request.state.user["id"], m),
+                "episode": m["episode"], "duration": m["duration"], "subtitles": languages.subtitles(ctx.cfg, subs.tracks(media_id)), "delays": subs.delays(request.state.user["id"], m),
                 "markers": {r["kind"]: [r["start"], r["end"]] for r in db.q("SELECT * FROM markers WHERE media_id=?", (media_id,))},
                 "next": {"media_id": nxt["id"], "season": nxt["season"], "episode": nxt["episode"]} if nxt else None,
-                "skip_mode": ctx.cfg.playback.skip_mode, "languages": ctx.cfg.subtitles.languages, "names": LANGS,
+                "skip_mode": ctx.cfg.playback.skip_mode, "languages": ctx.cfg.subtitles.languages, "names": languages.shown(ctx.cfg),
                 "dubs_enabled": dubs_ok,
                 "dubs_active": dubs_svc.active_jobs(media_id, m["title_id"]) if dubs_svc else []}
 
