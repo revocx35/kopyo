@@ -110,22 +110,34 @@ function gate(heading, text, fields, label, submit, extra) {
 }
 const NAME = { autocomplete: 'username', autocapitalize: 'none', maxlength: 64, required: true };
 
-// Keep one watcher across routes, including playback. User actions get priority over background notices.
-let notices = null, polling = false;
+// Outside the route and the temporary toast so navigation and other notices leave ADM visible.
+const banner = h('div.adm-status', { role: 'status' });
+app.before(banner);
+let finished = null, currentJob = '', polling = false;
+function showActivity(jobs) {
+  const outcomes = jobs.filter(j => j.finished);
+  const active = jobs.filter(j => !j.finished).sort((a, b) => a.id.localeCompare(b.id));
+  if (!finished) finished = new Set(outcomes.map(j => j.id));
+  for (const id of finished) if (!outcomes.some(j => j.id === id)) finished.delete(id);
+  const result = outcomes.find(j => !finished.has(j.id));
+  let text = '';
+  if (result) {
+    finished.add(result.id);
+    text = result.text;
+  } else if (active.length) {
+    const i = (active.findIndex(j => j.id === currentJob) + 1) % active.length;
+    currentJob = active[i].id;
+    text = active[i].text + (active.length > 1 ? `  (${i + 1}/${active.length})` : '');
+  }
+  if (banner.textContent !== text) banner.textContent = text;
+}
 async function activity() {
   if (!me.user || document.hidden || polling) return;
   const viewer = me.user;
   polling = true;
   try {
     const jobs = await get('/api/adm/activity');
-    if (viewer !== me.user || document.hidden) return;
-    if (!notices) notices = new Map(jobs.filter(j => j.finished).map(j => [j.id, j.text]));
-    for (const id of notices.keys()) if (!jobs.some(j => j.id === id)) notices.delete(id);
-    const job = jobs.find(j => notices.get(j.id) !== j.text);
-    if (job && !document.querySelector('#toast.on')) {
-      notices.set(job.id, job.text);
-      toast(job.text);
-    }
+    if (viewer === me.user && !document.hidden) showActivity(jobs);
   } catch { /* transient failure or older server */ }
   finally { polling = false; }
 }
@@ -133,7 +145,7 @@ setInterval(activity, 6000);
 document.addEventListener('visibilitychange', activity);
 
 function resetSession() {
-  notices = null;
+  finished = null; currentJob = ''; banner.textContent = '';
   shown?.stop(); shown = null; drawing++;
   visits.clear(); preferences = {}; last = ''; forgetPlaces();
   document.querySelectorAll('dialog').forEach(d => d.close());

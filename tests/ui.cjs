@@ -39,10 +39,16 @@ async function check(browser, width, tv) {
     }
   });
   await page.goto('https://kopyo.test/#/discover/search');
-  await page.locator('#toast.on').waitFor();
-  assert.equal(await page.locator('#toast').textContent(), activity);
+  const banner = page.locator('.adm-status');
+  await banner.waitFor();
+  assert.equal(await banner.textContent(), activity);
+  const bounds = await banner.boundingBox();
+  assert(bounds.y >= (await page.locator('.top').boundingBox()).height - 1 && bounds.x >= 0 && bounds.x + bounds.width <= width);
+  await page.waitForTimeout(3600);
+  assert(await banner.isVisible());
   activity = 'ADM · Downloading Turkish dub 40% · Film';
-  await page.waitForFunction(text => document.querySelector('#toast.on')?.textContent === text, activity, { timeout: 9000 });
+  await page.waitForFunction(text => document.querySelector('.adm-status')?.textContent === text, activity, { timeout: 9000 });
+  assert.equal((await banner.boundingBox()).y, bounds.y);
   const box = page.locator('.search input');
   const search = async q => {
     if (tv) {
