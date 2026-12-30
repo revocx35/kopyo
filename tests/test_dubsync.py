@@ -278,3 +278,22 @@ def test_negative_offset_and_seek_stay_aligned_in_hls(tmp_path: Path):
         assert abs(check_plan.offset) < 0.08, f"HLS audio drifted by {check_plan.offset}s"
 
     asyncio.run(run_test())
+
+
+def test_stalled_and_stopped_analysis(tmp_path: Path, monkeypatch):
+    """Silence from ffmpeg counts as too slow, and a cancelled job stops the reading. Neither leaves ffmpeg behind."""
+    fake = tmp_path / "ffmpeg"
+    fake.write_text("#!/bin/sh\nhead -c 80000 /dev/zero\nexec sleep 30\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(dubsync, "STALL_S", 0.3)
+
+    def stop(_seconds: float) -> None:
+        raise RuntimeError("cancelled")
+
+    async def run_test():
+        with pytest.raises(dubsync.SyncSlow):
+            await asyncio.wait_for(dubsync._stream_envelope(str(fake), "x", 1, 6, False), 10)
+        with pytest.raises(RuntimeError):
+            await asyncio.wait_for(dubsync._stream_envelope(str(fake), "x", 1, 6, False, on_seconds=stop), 10)
+
+    asyncio.run(run_test())

@@ -624,7 +624,7 @@ def register(app: FastAPI, ctx: Ctx, acq: Acquire) -> None:
                 continue
             stage = job["stage"] if job["state"] == "working" else job["state"]
             upload = uploads.get(jid)
-            progress = job["progress"] if job["state"] == "working" else None
+            progress = acq.adm.db.percent(job)
             if upload and not job["finished"] and upload["updated"] >= job["updated"]:
                 stage = "uploading"
                 progress = 100 * upload["received"] / upload["size"]
@@ -632,7 +632,7 @@ def register(app: FastAPI, ctx: Ctx, acq: Acquire) -> None:
                      "verifying": "Checking", "uploading": "Uploading", "importing": "Importing",
                      "done": "Finished", "failed": "Failed", "cancelled": "Cancelled"}.get(stage, "Working")
             if progress is not None:
-                label += f" {int(progress // 10) * 10}%"
+                label += f" {int(progress)}%"
             title = job["title"][:65]
             if jid in dubs:
                 label = dub_status(dubs[jid], stage, progress)

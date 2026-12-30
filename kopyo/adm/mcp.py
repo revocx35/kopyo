@@ -384,13 +384,27 @@ class McpServer:
 
         db.update(rid, progress=None, stage="verifying", message=f"auto-syncing {lang_name} dub")
         synced = src.with_suffix(".synced.mka")
+        shown = -1
+
+        def syncing(percent: float) -> None:
+            nonlocal shown
+            if int(percent) == shown:
+                return
+            shown = int(percent)
+            if self.closing or (db.request(rid) or {}).get("state") not in ACTIVE:
+                raise ToolError("the request has ended or Kopyo is restarting")
+            db.update(rid, stage="verifying", progress=shown)
         try:
             try:
                 async with ctx.opened(m["path"]) as vfd:
-                    plan = await dubsync.plan_sync(ctx.settings.ffmpeg, ctx.settings.ffprobe, m["path"], vinfo, str(src), video_fd=vfd)
+                    plan = await dubsync.plan_sync(ctx.settings.ffmpeg, ctx.settings.ffprobe, m["path"], vinfo, str(src), video_fd=vfd,
+                                                   on_progress=syncing)
                 await dubsync.render_synced(ctx.settings.ffmpeg, str(src), dinfo, plan, synced,
                                             lang_code=lang_code, title=lang_name, ffprobe=ctx.settings.ffprobe)
                 out_info = await probe_audio(ctx.settings.ffprobe, str(synced))
+            except dubsync.SyncSlow as e:
+                raise ToolError("Kopyo could not read the files fast enough to sync them. Nothing is wrong with this dub: don't look for "
+                                "another copy. Wait five minutes, then call import_dub again with the same arguments.") from e
             except dubsync.SyncError as e:
                 raise ToolError(f"Auto-sync failed: {e} Find another dubbed copy and try again.") from e
             except (ProbeError, OSError) as e:

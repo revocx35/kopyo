@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS imports (
 
 ACTIVE = ("starting", "working")
 FINISHED = ("done", "failed", "cancelled")
+STALE_S = 300.0                # agents are asked for a percentage every two minutes
 
 
 SECRET = re.compile(r"\b(ad[ju])_[A-Za-z0-9_-]{16,}")
@@ -143,6 +144,17 @@ class Db:
     # -- events -----------------------------------------------------------------------------------
     def event(self, rid: str, kind: str, text: str) -> None:
         self.x("INSERT INTO events (request_id, at, kind, text) VALUES (?,?,?,?)", (rid, time.time(), kind, hide(text)[:4000]))
+
+    def percent(self, job: dict) -> float | None:
+        """The job's progress worth showing. Agents tell a download's percentage and may then forget about it: an old one is
+        worse than none. (`updated` won't do as its age, other things change it too.)"""
+        if job["state"] != "working" or job["progress"] is None:
+            return None
+        if job["stage"] == "downloading":
+            told = self.one("SELECT MAX(at) AS at FROM events WHERE request_id=? AND kind='progress'", (job["id"],))["at"]
+            if not told or time.time() - told > STALE_S:
+                return None
+        return job["progress"]
 
     def events(self, rid: str, after: int = 0, limit: int = 500) -> list[dict]:
         return self.q("SELECT * FROM events WHERE request_id=? AND id>? ORDER BY id LIMIT ?", (rid, after, limit))

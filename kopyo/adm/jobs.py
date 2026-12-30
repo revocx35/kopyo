@@ -47,7 +47,8 @@ How to work:
 2. Work only in your current folder (the job folder); keep downloads and temporary files here.
 3. Find a copy of the requested {kind_word} on the internet and download it here. Follow the owner's guidance \
 above on sources, quality and language. Call report_progress when you move to a new stage \
-(searching, downloading, verifying, uploading, importing).
+(searching, downloading, verifying, uploading, importing). While a download runs, report stage="downloading" with the \
+real percent about every two minutes; never wait longer than that in one command.
 4. Check what you got: the right title, year{check_extra}; complete and readable (ffprobe/file if installed); no \
 samples, trailers, executables or password-protected archives. Extract archives here.
 5. Look at the library before naming anything: list_library (and find_in_library to see whether it is already \
@@ -73,13 +74,14 @@ How to work:
 1. Call adm get_request first: it has the exact `dub.targets` list (media_id, video_rel, dub_rel) and upload rules.
 2. Work only in your current folder (the job folder); keep downloads and temporary files here.
 3. Find a real {lang_name} dubbed copy (or standalone {lang_name} dub audio track) of this {kind_word}. Do NOT replace the existing video. Report each stage through adm report_progress with a short message:
-   use stage="searching" before searching, stage="downloading" as soon as a transfer starts (include percent when known),
+   use stage="searching" before searching, stage="downloading" as soon as a transfer starts with its percent, and again with the
+   real percent about every two minutes while it runs (never wait longer than that in one command),
    then "verifying" while checking audio and "uploading" when sending it. Report "searching" again if trying another source.
 4. If you downloaded a full dubbed video, extract ONLY the {lang_name} audio stream locally so the upload is small and fast:
    ffmpeg -i <video> -map 0:a:<stream_index> -c copy <name>.mka
 5. Check the extracted audio (ffprobe): right language, right episode/movie, complete length, not a sample or commentary.
 6. For each target file: call start_upload(filename, size_bytes), run the curl command it returns, then call import_dub(upload_id, media_id). Kopyo will automatically sync the dub to the existing video and save it next to the video as a .mka sidecar.
-7. If import_dub says auto-sync failed (wrong release/cut/episode), find another source and try again.
+7. If import_dub says auto-sync failed (wrong release/cut/episode), find another source and try again. If it says Kopyo was too slow, keep this dub and call it again later.
 8. Finish with complete_request once imported, or fail_request if no usable dub can be found. Delete local downloads when done.
 Don't phone, message or announce anything about this job: ADM reports it to the owner."""
 

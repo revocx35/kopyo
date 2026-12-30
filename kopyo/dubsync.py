@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,12 +37,17 @@ MIN_CONFIDENCE = 0.40
 MAX_COPY_DRIFT_S = 0.04             # max allowed accumulated drift over the whole file for lossless copy
 CUT_JUMP_S = 0.18                   # minimum offset jump to treat as a mid-movie cut
 MAX_DURATION_S = 6 * 3600           # safety ceiling (6 hours)
-ENVELOPE_TIMEOUT_S = 180.0
+STALL_S = 120.0                     # give up when ffmpeg delivers nothing for this long, however far it got
+ENVELOPE_MAX_S = 3600.0             # the whole file is read, often over a network: 80 GB at 25 MB/s still fits
 SYNC_SLOTS = asyncio.Semaphore(1)   # serialize heavy sync jobs so playback & RAM stay protected
 
 
 class SyncError(Exception):
     """The dub could not be reliably synced to the video."""
+
+
+class SyncSlow(SyncError):
+    """Reading took too long. That says nothing about the dub."""
 
 
 @dataclass
@@ -77,8 +83,10 @@ def _me_filter(channels: int) -> tuple[list[str], int]:
 
 
 async def _stream_envelope(ffmpeg: str, path: str, stream_idx: int, channels: int,
-                           is_video: bool, fd: int | None = None) -> tuple[np.ndarray, bool]:
+                           is_video: bool, fd: int | None = None,
+                           on_seconds: Callable[[float], None] | None = None) -> tuple[np.ndarray, bool]:
     """Stream 8 kHz s16le PCM from ffmpeg and compute a 100 Hz M&E energy+onset feature vector.
+    `on_seconds` hears how many seconds of sound are done; when it raises, the work stops.
     Returns (envelope, used_side_channel)."""
     af, out_ch = _me_filter(channels)
     inp = source(path, fd) if is_video else audio_source(path, fd)
@@ -105,12 +113,14 @@ async def _stream_envelope(ffmpeg: str, path: str, stream_idx: int, channels: in
     rms_mono_sq = 0.0
     rms_side_sq = 0.0
     n_samples = 0
+    frames = 0
     leftover = b""
     try:
         assert p.stdout is not None
-        async with asyncio.timeout(ENVELOPE_TIMEOUT_S):
+        async with asyncio.timeout(ENVELOPE_MAX_S):
             while True:
-                data = await p.stdout.read(chunk_bytes)
+                async with asyncio.timeout(STALL_S):
+                    data = await p.stdout.read(chunk_bytes)
                 if not data:
                     break
                 buf = leftover + data
@@ -133,10 +143,13 @@ async def _stream_envelope(ffmpeg: str, path: str, stream_idx: int, channels: in
                 else:
                     mf = pcm.reshape(-1, HOP)
                     env_mono.append(np.sqrt(np.mean(mf * mf, axis=1)))
+                frames += len(mf)
+                if on_seconds:
+                    on_seconds(frames / ENV_HZ)
             await p.wait()
             await side_task
     except TimeoutError as e:
-        raise SyncError("Audio analysis timed out.") from e
+        raise SyncSlow("Audio analysis timed out.") from e
     finally:
         if p.returncode is None:
             with contextlib.suppress(ProcessLookupError):
@@ -480,8 +493,10 @@ def analyze_envelopes(ref_env: np.ndarray, dub_env: np.ndarray, ref_dur: float) 
 
 
 async def plan_sync(ffmpeg: str, ffprobe: str, video_path: str, video_info: dict, dub_path: str,
-                    video_fd: int | None = None, dub_fd: int | None = None) -> SyncPlan:
-    """Compute a high-precision SyncPlan aligning `dub_path` to `video_path`."""
+                    video_fd: int | None = None, dub_fd: int | None = None,
+                    on_progress: Callable[[float], None] | None = None) -> SyncPlan:
+    """Compute a high-precision SyncPlan aligning `dub_path` to `video_path`. `on_progress` gets 0 to 95 percent:
+    nearly all the time goes into reading the video (to 85), the last steps are short."""
     if not video_info.get("audio"):
         raise SyncError("The video file has no audio track to sync against.")
     ref_audio = next((a for a in video_info["audio"] if a.get("default")), video_info["audio"][0])
@@ -491,9 +506,16 @@ async def plan_sync(ffmpeg: str, ffprobe: str, video_path: str, video_info: dict
     ref_base = float(ref_audio.get("start") or video_info.get("start") or 0.0)
     dub_base = float(dub_audio.get("start") or dub_info.get("start") or 0.0)
 
+    def report(base: float, share: float, total: float) -> Callable[[float], None] | None:
+        if not on_progress or total <= 0:
+            return None
+        return lambda done: on_progress(base + share * min(1.0, done / total))
+
     async with SYNC_SLOTS:
-        ref_env, ref_side = await _stream_envelope(ffmpeg, video_path, ref_audio["index"], ref_audio["channels"], True, fd=video_fd)
-        dub_env, dub_side = await _stream_envelope(ffmpeg, dub_path, dub_audio["index"], dub_audio["channels"], False, fd=dub_fd)
+        ref_env, ref_side = await _stream_envelope(ffmpeg, video_path, ref_audio["index"], ref_audio["channels"], True, fd=video_fd,
+                                                   on_seconds=report(0, 85, ref_dur))
+        dub_env, dub_side = await _stream_envelope(ffmpeg, dub_path, dub_audio["index"], dub_audio["channels"], False, fd=dub_fd,
+                                                   on_seconds=report(85, 10, float(dub_info["duration"] or 0)))
         _offset, _ratio, coarse_conf, pts, segs = await asyncio.to_thread(analyze_envelopes, ref_env, dub_env, ref_dur)
         if coarse_conf < MIN_CONFIDENCE:
             raise SyncError(f"Auto-sync confidence too low ({coarse_conf:.2f}); this dub may not match the video.")

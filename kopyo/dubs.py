@@ -35,7 +35,7 @@ def dub_status(code: str, stage: str, progress: float | None = None) -> str:
     action = {"queued": "Queued", "starting": "Starting", "searching": "Searching for",
               "downloading": "Downloading", "uploading": "Uploading", "verifying": "Checking",
               "importing": "Importing", "failed": "Could not get", "cancelled": "Cancelled"}
-    percent = f" {int(progress // 10) * 10}%" if progress is not None else ""
+    percent = f" {int(progress)}%" if progress is not None else ""
     return f"{action.get(stage, 'Working on')} {track}{percent}"
 
 
@@ -215,7 +215,7 @@ class Dubs:
             job = self.adm.db.request(r["adm_id"]) if self.adm else None
             working = job and job["state"] == "working"
             stage = job["stage"] if working else job["state"] if job else r["state"]
-            note = dub_status(r["lang"], stage, job["progress"] if working else None)
+            note = dub_status(r["lang"], stage, self.adm.db.percent(job) if working else None)
             out.append({"id": r["id"], "lang": r["lang"], "scope": r["scope"], "state": r["state"], "note": note})
         return out
 

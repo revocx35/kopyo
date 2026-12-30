@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from test_dubsync import _encode_mka, _make_me_and_voice, _mux_video, _write_wav
 
-from kopyo import security
+from kopyo import dubsync, security
 
 
 def _mcp(c, token: str, method: str, params: dict | None = None):
@@ -50,7 +50,7 @@ def test_sidecar_dub_discovery_and_hls_playback(admin, library, media, tmp_path:
     assert admin.delete(f"/api/play/{data['id']}").status_code == 200
 
 
-def test_adm_dub_request_and_mcp_import_dub_autosync(admin, library, media, tmp_path: Path):
+def test_adm_dub_request_and_mcp_import_dub_autosync(admin, library, media, monkeypatch, tmp_path: Path):
     # Create a realistic 25s movie with shared M&E + distinct English dialogue
     sr, dur = 16000, 25.0
     orig = _make_me_and_voice(dur, sr, seed=55, voice_seed=10)
@@ -104,13 +104,17 @@ def test_adm_dub_request_and_mcp_import_dub_autosync(admin, library, media, tmp_
     assert req_data["dub"]["targets"][0]["media_id"] == m["id"]
 
     assert "Searching for Turkish dub" in admin.get("/api/adm/activity").json()[0]["text"]
-    for stage, expected in [("searching", "Searching for Turkish dub"), ("downloading", "Downloading Turkish dub 40%")]:
+    for stage, expected in [("searching", "Searching for Turkish dub"), ("downloading", "Downloading Turkish dub 47%")]:
         args = {"stage": stage, "message": "private source"}
         if stage == "downloading":
             args["percent"] = 47
         _mcp(admin, tok, "tools/call", {"name": "report_progress", "arguments": args})
         assert admin.get("/api/adm/activity").json()[0]["text"].startswith(f"ADM · {expected} · ")
         assert admin.get(f"/api/media/{m['id']}/dubs").json()["active"][0]["note"] == expected
+    # A percentage the agent forgot about is not shown any more
+    adm.db.x("UPDATE events SET at=at-600 WHERE request_id=?", (dj["adm_id"],))
+    assert "Downloading Turkish dub · " in admin.get("/api/adm/activity").json()[0]["text"]
+    assert admin.get(f"/api/media/{m['id']}/dubs").json()["active"][0]["note"] == "Downloading Turkish dub"
 
     # 1) Upload unrelated audio -> import_dub must reject it with isError=True
     bad_bytes = bad_mka.read_bytes()
@@ -128,8 +132,19 @@ def test_adm_dub_request_and_mcp_import_dub_autosync(admin, library, media, tmp_
     uid = su["result"]["structuredContent"]["upload_id"]
     up_tok = su["result"]["structuredContent"]["command"].split("Bearer ")[1].split("'")[0]
     assert admin.put(f"/upload/{uid}", headers={"Authorization": f"Bearer {up_tok}"}, content=dub_bytes).status_code == 200
-    imp = _mcp(admin, tok, "tools/call", {"name": "import_dub", "arguments": {"upload_id": uid, "media_id": m["id"]}})
+    call = {"name": "import_dub", "arguments": {"upload_id": uid, "media_id": m["id"]}}
+    # A slow network share is not the dub's fault: the agent keeps the file and the same upload works later
+    with monkeypatch.context() as slow:
+        slow.setattr(dubsync, "ENVELOPE_MAX_S", 0.0)
+        imp = _mcp(admin, tok, "tools/call", call)
+        assert imp["result"]["isError"] is True
+        assert "Nothing is wrong with this dub" in imp["result"]["content"][0]["text"]
+    seen, update = [], adm.db.update
+    monkeypatch.setattr(adm.db, "update", lambda rid, **kw: (seen.append(kw.get("progress")), update(rid, **kw)))
+    imp = _mcp(admin, tok, "tools/call", call)
     assert imp["result"]["isError"] is False, imp
+    steps = [p for p in seen if p is not None]
+    assert steps == sorted(steps) and steps[-1] == 95 and any(0 < p < 85 for p in steps)
     res = imp["result"]["structuredContent"]
     assert res["sync"]["mode"] == "copy"
     assert abs(res["sync"]["offset_s"] - 1.65) < 0.04
