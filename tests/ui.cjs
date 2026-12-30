@@ -44,9 +44,10 @@ async function check(browser, width, tv) {
   assert.equal(await banner.textContent(), activity);
   const bounds = await banner.boundingBox();
   const header = await page.locator('.top').boundingBox();
-  assert(bounds.y + bounds.height <= header.y + header.height + 1 && bounds.x >= 0 && bounds.x + bounds.width <= width);
-  assert(bounds.height <= (tv ? 30 : 18));
-  for (const control of ['.brand', '.tabs', '.side']) {
+  if (tv) assert(bounds.y >= header.height - 1);                   // held at d9bccfc: still the banner
+  else assert(bounds.y + bounds.height <= header.y + header.height + 1 && bounds.x >= 0 && bounds.x + bounds.width <= width);
+  assert(tv || bounds.height <= 18);
+  if (!tv) for (const control of ['.brand', '.tabs', '.side']) {
     const b = await page.locator(control).boundingBox();
     assert(b.y + b.height <= bounds.y + 1 || b.y >= bounds.y + bounds.height, control);
   }

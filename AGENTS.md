@@ -21,7 +21,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 4        # 295 tests, about 40 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 4        # 296 tests, about 40 s, needs ffmpeg and ffprobe
 /usr/local/bin/heavy node tests/captions.cjs  # 3 playback scenarios including selecting existing subtitles, with Playwright, Chromium and ffmpeg
 /usr/local/bin/heavy node tests/ui.cjs   # 3 browser scenarios, needs Playwright and Chromium
 .venv/bin/ruff check kopyo tests
@@ -72,6 +72,7 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - A select in the player's menu needs its own keys: `player.js` leaves them alone while it has the focus.
 - The TV page does not claim Opus or E-AC-3: Chromium 85 can reject them in the MP4 pieces that today's ffmpeg makes. The server sends AAC instead.
 - `offline.mtime` and `size` pin the original a phone is fetching: when the file is replaced, the rest of it would not fit, so the job ends with a 404 and the phone starts again.
+- **The TV page is held back** (owner, 2026-12-30): `tv.js` loads `tv-app.js`, a copy of `app.js` from d9bccfc, and `tv.css` is from then too. Release it only when the owner says so, by reverting the commit "Hold the TV page". Security fixes in `app.js` belong in both until then.
 - **A change to a screen changes the TV too.** Samsung TVs from 2022 run Chromium 85 and never get a newer one: check `/tv` for new classes (they need a rule in `tv.css`), new kinds of controls (`CAN` in `tv.js`), and new browser functions (`compat.js`). No `color-mix`, `inset`, `aspect-ratio`, `:has` or `:focus-visible` in `tv.css`; `test_tv.py` checks that.
 - In `tv.css`, animate only `transform` and `opacity`. No CSS masks, blurred shadows or colour transitions on anything large, and no custom property that changes on `body`: each made the real TV stutter. `test_tv.py` checks the worst of these.
 - Testing `/tv`: Chromium snapshot `Linux_x64/782790` is that version. It has no H.264, so use a VP9 file, and its DevTools ignore WebSocket pings (switch keepalive off). The keys are arrows, Enter, and Escape for Back.

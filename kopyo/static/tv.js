@@ -276,4 +276,4 @@ function saver(on) {
   try { const a = window.webapis.appcommon; a.setScreenSaver(on ? a.AppCommonScreenSaverState.SCREEN_SAVER_ON : a.AppCommonScreenSaverState.SCREEN_SAVER_OFF); } catch { /* not there on every TV: the video itself keeps it awake */ }
 }
 
-import('./app.js');
+import('./tv-app.js');
