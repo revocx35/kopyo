@@ -21,7 +21,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 4        # 293 tests, about 40 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 4        # 295 tests, about 40 s, needs ffmpeg and ffprobe
 /usr/local/bin/heavy node tests/captions.cjs  # 3 playback scenarios including selecting existing subtitles, with Playwright, Chromium and ffmpeg
 /usr/local/bin/heavy node tests/ui.cjs   # 3 browser scenarios, needs Playwright and Chromium
 .venv/bin/ruff check kopyo tests

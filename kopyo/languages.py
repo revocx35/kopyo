@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from .config import LANGS, Config
 
 # Main languages of each country, as far as Kopyo knows them (config.LANGS). Countries that speak another one add nothing.
@@ -35,3 +37,14 @@ def sound(cfg: Config, tracks: list[dict], playing: int | None = None) -> list[d
     if names is LANGS or not any(t["lang"] in names for t in tracks):
         return tracks
     return [t for t in tracks if not t["lang"] or t["lang"] in names or t["index"] == playing]
+
+
+def start(cfg: Config, tracks: list[dict]) -> int | None:
+    """The track to begin with when the file's own first choice is in a language the menus hide. None: keep the file's choice."""
+    names = shown(cfg)
+    first = next((t for t in tracks if t.get("default")), tracks[0] if tracks else None)
+    if names is LANGS or not first or not first["lang"] or first["lang"] in names:
+        return None
+    fits = [t for t in tracks if t["lang"] in names]
+    talk = [t for t in fits if not re.search("comment|descri", t.get("title") or "", re.IGNORECASE)]        # not the director's remarks
+    return (talk or fits)[0]["index"] if fits else None

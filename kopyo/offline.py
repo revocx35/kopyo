@@ -292,7 +292,8 @@ def register(app: FastAPI, ctx: Ctx, off: Offline) -> None:
             if not any(c["height"] == body.height and c["codec"] == codec for c in choices(info, m["size"], off.player.gpu, off.room)):
                 raise HTTPException(409, "This size is not available for this file.")
             tracks = info["audio"]
-            pick = next((a for a in tracks if a["index"] == body.audio), None) or next((a for a in tracks if a["default"]), None) or (tracks[0] if tracks else None)
+            want = languages.start(ctx.cfg, tracks) if body.audio is None else body.audio
+            pick = next((a for a in tracks if a["index"] == want), None) or next((a for a in tracks if a["default"]), None) or (tracks[0] if tracks else None)
             audio = pick["index"] if pick else None
         now_there = (0, 0.0)
         if not body.height:

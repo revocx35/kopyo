@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 from kopyo import languages
 from kopyo.config import LANGS, Config
@@ -32,6 +33,39 @@ def test_sound_never_disappears():
     assert left(t("it", "en", "ru", "")) == ["en", ""]
     assert left(t("it", "en", "ru"), playing=0) == ["it", "en"]
     assert left(t("it", "ru")) == ["it", "ru"]                                   # none of them: the viewer still has to choose
+
+
+def test_where_the_sound_starts():
+    def first(*tracks, c=None):
+        return languages.start(c or cfg("TR"), [{"index": i, "lang": x, "title": t, "default": d} for i, (x, t, d) in enumerate(tracks)])
+    assert first(("it", "", True), ("en", "Commentary", False), ("en", "", False)) == 2
+    assert first(("it", "", False), ("en", "", False)) == 1                      # nothing marked: the first one counts
+    assert first(("it", "", True), ("en", "Commentary", False)) == 1
+    assert first(("tr", "", True), ("en", "", False)) is None                    # already one of them
+    assert first(("", "", True), ("en", "", False)) is None and first() is None
+    assert first(("it", "", True), ("ru", "", False)) is None
+    assert first(("it", "", True), ("en", "", False), c=cfg()) is None
+
+
+def test_italian_first_file_starts_in_english(admin, library, media, ctx, tmp_path):
+    video = tmp_path / "two.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x180:d=6:r=24", "-f", "lavfi", "-i", "sine=duration=6",
+                    "-map", "0:v", "-map", "1:a", "-map", "1:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-metadata:s:a:0", "language=ita", "-metadata:s:a:1", "language=eng", "-disposition:a:0", "default",
+                    "-disposition:a:1", "0", str(video)], check=True)
+    media("movies/Fury (2014)/Fury (2014).mkv", str(video))
+    library.scan()
+    mid = ctx.db.one("SELECT id FROM media WHERE gone=0")["id"]
+
+    def lang(x):
+        return next(a["lang"] for a in x["audios"] if a["index"] == x["audio"])
+    ask = {"media_id": mid, "caps": ["h264"]}
+    assert lang(admin.post("/api/play", json=ask).json()) == "it"
+    admin.put("/api/admin/settings/native", json={"countries": ["TR"]})
+    play = admin.post("/api/play", json=ask).json()
+    assert lang(play) == "en" and [a["lang"] for a in play["audios"]] == ["en"]
+    assert admin.get(play["url"]).status_code == 200
+    assert lang(admin.post(f"/api/play/{play['id']}/seek", json={"position": 3}).json()) == "en"      # and it stays that way
 
 
 def test_answers_follow_the_setting(admin, library, media, ctx):

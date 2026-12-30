@@ -384,15 +384,16 @@ def register(app: FastAPI, ctx: Ctx, player: Player) -> None:
         if getattr(app.state, "dubs", None):
             info = app.state.dubs.with_dubs(m["id"], info)
         caps = set(body.caps) & CAPS
-        plan = transcode.plan(info, caps, body.max_height, body.audio)
+        audio = languages.start(ctx.cfg, info["audio"]) if body.audio is None else body.audio
+        plan = transcode.plan(info, caps, body.max_height, audio)
         mine = sorted((s for s in player.sessions.values() if s.user["id"] == request.state.user["id"]), key=lambda s: s.seen)
         for old in mine[:max(0, len(mine) - PER_USER + 1)]:
             await player.end(old)
         player.room(plan)
         sid = secrets.token_hex(16)
-        s = Session(sid, dict(request.state.user), m, info, caps, body.max_height, body.audio, plan, player.root / sid, position=body.position)
+        s = Session(sid, dict(request.state.user), m, info, caps, body.max_height, audio, plan, player.root / sid, position=body.position)
         player.sessions[sid] = s
-        await player.go(s, body.position, body.max_height, body.audio)
+        await player.go(s, body.position, body.max_height, audio)
         return answer(s)
 
     @app.post("/api/play/{sid}/seek")
