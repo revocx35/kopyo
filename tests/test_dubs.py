@@ -95,13 +95,22 @@ def test_adm_dub_request_and_mcp_import_dub_autosync(admin, library, media, tmp_
     dj = db.one("SELECT * FROM dub_jobs ORDER BY id DESC LIMIT 1")
     adm = admin.app.state.adm
     tok = security.new_token("adj_")
-    adm.db.update(dj["adm_id"], state="working", token_hash=security.token_hash(tok))
+    adm.db.update(dj["adm_id"], state="starting", token_hash=security.token_hash(tok))
 
     # Agent calls get_request and sees the dub targets
     gr = _mcp(admin, tok, "tools/call", {"name": "get_request", "arguments": {}})
     req_data = gr["result"]["structuredContent"]
     assert req_data["dub"]["lang"] == "tr"
     assert req_data["dub"]["targets"][0]["media_id"] == m["id"]
+
+    assert "Searching for Turkish dub" in admin.get("/api/adm/activity").json()[0]["text"]
+    for stage, expected in [("searching", "Searching for Turkish dub"), ("downloading", "Downloading Turkish dub 40%")]:
+        args = {"stage": stage, "message": "private source"}
+        if stage == "downloading":
+            args["percent"] = 47
+        _mcp(admin, tok, "tools/call", {"name": "report_progress", "arguments": args})
+        assert admin.get("/api/adm/activity").json()[0]["text"].startswith(f"ADM · {expected} · ")
+        assert admin.get(f"/api/media/{m['id']}/dubs").json()["active"][0]["note"] == expected
 
     # 1) Upload unrelated audio -> import_dub must reject it with isError=True
     bad_bytes = bad_mka.read_bytes()
@@ -163,7 +172,7 @@ def test_dub_security_member_auth_sanitized_notes_and_import_media_blocked(admin
     assert admin.get(f"/api/media/{m['id']}").json()["dubs_enabled"] is True
     assert admin.post(f"/api/titles/{key}/dubs", json={"lang": "tr", "first": m["id"]}).status_code == 200
 
-    assert "Turkish dub for" in admin.get("/api/adm/activity").json()[0]["text"]
+    assert "Turkish dub" in admin.get("/api/adm/activity").json()[0]["text"]
     assert member.get("/api/adm/activity").json() == []
 
     # Raw ADM message must NEVER leak to members
@@ -183,3 +192,7 @@ def test_dub_security_member_auth_sanitized_notes_and_import_media_blocked(admin
     assert "import_dub" in bypass["result"]["content"][0]["text"]
     early_done = _mcp(admin, tok, "tools/call", {"name": "complete_request", "arguments": {"summary": "done"}})
     assert early_done["result"]["isError"] is True
+
+    adm.db.update(dj["adm_id"], state="failed", error="hermes rejected session/set_model. private details")
+    toast = admin.get("/api/adm/activity").json()[0]["text"]
+    assert "Agent rejected the selected model" in toast and "Turkish dub" in toast and "private" not in toast

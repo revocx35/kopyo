@@ -27,9 +27,9 @@ from .adm.config import MODEL_RE, RUNNER_MAX
 from .adm.library import LibraryError, clean_rel
 from .adm.store import ACTIVE as JOB_ACTIVE
 from .arr import Arr, Qbittorrent, Status
-from .config import LANGS
 from .ctx import Ctx
 from .db import loads
+from .dubs import dub_status
 from .library import Library
 from .meta import GENRES, IMDB, Meta, norm
 from .net import RemoteError, quote, shown
@@ -602,7 +602,7 @@ def register(app: FastAPI, ctx: Ctx, acq: Acquire) -> None:
         # Keep brief jobs visible between polls. Never put agent messages, paths or logs in a toast.
         cutoff = time.time() - 60
         jobs = acq.adm.db.q(
-            "SELECT id,title,state,stage,progress,finished,updated FROM requests WHERE finished IS NULL OR finished>? "
+            "SELECT id,title,state,stage,progress,finished,updated,error FROM requests WHERE finished IS NULL OR finished>? "
             "ORDER BY finished IS NULL, updated DESC", (cutoff,))
         if not jobs:
             return []
@@ -635,7 +635,11 @@ def register(app: FastAPI, ctx: Ctx, acq: Acquire) -> None:
                 label += f" {int(progress // 10) * 10}%"
             title = job["title"][:65]
             if jid in dubs:
-                title = f"{LANGS.get(dubs[jid], dubs[jid])} dub for {title}"
+                label = dub_status(dubs[jid], stage, progress)
+            if stage == "failed" and "rejected session/set_model" in job["error"]:
+                if jid in dubs:
+                    title = f"{label} · {title}"
+                label = "Agent rejected the selected model"
             result.append({"id": jid, "text": f"ADM · {label} · {title}", "finished": job["finished"] is not None})
         return result
 

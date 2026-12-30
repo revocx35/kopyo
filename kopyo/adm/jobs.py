@@ -72,7 +72,9 @@ Existing video files that need the {lang_name} dub:
 How to work:
 1. Call adm get_request first: it has the exact `dub.targets` list (media_id, video_rel, dub_rel) and upload rules.
 2. Work only in your current folder (the job folder); keep downloads and temporary files here.
-3. Find a real {lang_name} dubbed copy (or standalone {lang_name} dub audio track) of this {kind_word}. Do NOT replace the existing video. Call report_progress when moving between stages.
+3. Find a real {lang_name} dubbed copy (or standalone {lang_name} dub audio track) of this {kind_word}. Do NOT replace the existing video. Report each stage through adm report_progress with a short message:
+   use stage="searching" before searching, stage="downloading" as soon as a transfer starts (include percent when known),
+   then "verifying" while checking audio and "uploading" when sending it. Report "searching" again if trying another source.
 4. If you downloaded a full dubbed video, extract ONLY the {lang_name} audio stream locally so the upload is small and fast:
    ffmpeg -i <video> -map 0:a:<stream_index> -c copy <name>.mka
 5. Check the extracted audio (ffprobe): right language, right episode/movie, complete length, not a sample or commentary.

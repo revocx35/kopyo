@@ -28,6 +28,17 @@ ACTIVE_STATES = ("queued", "working")
 MAX_OPEN_DUBS = 20
 
 
+def dub_status(code: str, stage: str, progress: float | None = None) -> str:
+    track = f"{LANGS.get(code, code)} dub"
+    if stage == "done":
+        return f"{track} ready"
+    action = {"queued": "Queued", "starting": "Starting", "searching": "Searching for",
+              "downloading": "Downloading", "uploading": "Uploading", "verifying": "Checking",
+              "importing": "Importing", "failed": "Could not get", "cancelled": "Cancelled"}
+    percent = f" {int(progress // 10) * 10}%" if progress is not None else ""
+    return f"{action.get(stage, 'Working on')} {track}{percent}"
+
+
 def sidecars(video: str, siblings: list[str]) -> list[dict]:
     """Audio sidecar files that belong to a video: '<video>.tr.mka', '<video>.tr.dub.mka', '<video>.de.ac3'…"""
     stem = os.path.basename(video).rsplit(".", 1)[0]
@@ -194,14 +205,16 @@ class Dubs:
     def active_jobs(self, media_id: int, title_id: int) -> list[dict]:
         """Sanitized public status for active dub jobs (never exposes raw agent messages or paths)."""
         rows = self.ctx.db.q(
-            "SELECT id, lang, scope, state FROM dub_jobs "
+            "SELECT id, lang, scope, state, adm_id FROM dub_jobs "
             "WHERE state IN ('queued','working') AND (media_id=? OR (title_id=? AND scope='show')) ORDER BY id",
             (media_id, title_id),
         )
         out = []
         for r in rows:
-            name = LANGS.get(r["lang"], r["lang"])
-            note = f"Looking for {name} dub" if r["state"] == "working" else f"Queued {name} dub"
+            job = self.adm.db.request(r["adm_id"]) if self.adm else None
+            working = job and job["state"] == "working"
+            stage = job["stage"] if working else job["state"] if job else r["state"]
+            note = dub_status(r["lang"], stage, job["progress"] if working else None)
             out.append({"id": r["id"], "lang": r["lang"], "scope": r["scope"], "state": r["state"], "note": note})
         return out
 

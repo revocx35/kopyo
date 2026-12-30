@@ -161,6 +161,8 @@ class McpServer:
                                "token for that file; then import_media(upload_id, path)"),
                    "imported_so_far": [i["path"] for i in db.imports(job["id"])]}
             if dub:
+                # A fast agent can reach the tools before the session poll reports it working.
+                db.move(job["id"], ("starting",), state="working", stage="searching")
                 out["dub"] = dub
             return out
 

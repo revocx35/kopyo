@@ -9,6 +9,7 @@ async function check(browser, width, tv) {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   let proxy = false, starts = 0, caps;
+  let activity = 'ADM · Searching for Turkish dub · Film';
   const titles = q => Array.from({ length: 60 }, (_, i) => ({
     key: 'l' + i, title: q + ' ' + i, kind: 'movie', shelves: [],
   }));
@@ -16,7 +17,7 @@ async function check(browser, width, tv) {
     const url = new URL(route.request().url());
     const json = data => route.fulfill({ json: data });
     switch (url.pathname) {
-      case '/api/adm/activity': return json([{ id: 'old', text: 'Old', finished: true }, { id: 'job', text: 'ADM · Searching · Film' }]);
+      case '/api/adm/activity': return json([{ id: 'old', text: 'Old', finished: true }, { id: 'job', text: activity }]);
       case '/api/session': return json({ user: { id: 1, username: 'Alex', role: 'member' } });
       case '/api/discover': return json({ titles: titles('Popular'), next: null, genres: ['Comedy'] });
       case '/api/search': return json({ titles: titles(url.searchParams.get('q')) });
@@ -39,7 +40,9 @@ async function check(browser, width, tv) {
   });
   await page.goto('https://kopyo.test/#/discover/search');
   await page.locator('#toast.on').waitFor();
-  assert.equal(await page.locator('#toast').textContent(), 'ADM · Searching · Film');
+  assert.equal(await page.locator('#toast').textContent(), activity);
+  activity = 'ADM · Downloading Turkish dub 40% · Film';
+  await page.waitForFunction(text => document.querySelector('#toast.on')?.textContent === text, activity, { timeout: 9000 });
   const box = page.locator('.search input');
   const search = async q => {
     if (tv) {
