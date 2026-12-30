@@ -62,10 +62,42 @@ Don't phone, message or announce anything about this job: ADM reports it to the 
 NUDGE = ("[ADM] Your turn ended but request {rid} is still open. If the work is done, call adm complete_request; if "
          "it can't be done, call adm fail_request with the reason; otherwise continue with the next step.")
 
+DUB_PROMPT = """You are ADM's download agent. Fulfil this dub audio request end to end and report through the `adm` MCP tools.
 
-def build_prompt(job: dict, library_name: str, guidance: str) -> str:
+REQUEST {rid}: {lang_name} ({lang}) dub for {kind_word} "{title}"{year}{details}
+{notes}Target library: "{library}" ({kind}).
+Existing video files that need the {lang_name} dub:
+{targets}
+{guidance}
+How to work:
+1. Call adm get_request first: it has the exact `dub.targets` list (media_id, video_rel, dub_rel) and upload rules.
+2. Work only in your current folder (the job folder); keep downloads and temporary files here.
+3. Find a real {lang_name} dubbed copy (or standalone {lang_name} dub audio track) of this {kind_word}. Do NOT replace the existing video. Call report_progress when moving between stages.
+4. If you downloaded a full dubbed video, extract ONLY the {lang_name} audio stream locally so the upload is small and fast:
+   ffmpeg -i <video> -map 0:a:<stream_index> -c copy <name>.mka
+5. Check the extracted audio (ffprobe): right language, right episode/movie, complete length, not a sample or commentary.
+6. For each target file: call start_upload(filename, size_bytes), run the curl command it returns, then call import_dub(upload_id, media_id). Kopyo will automatically sync the dub to the existing video and save it next to the video as a .mka sidecar.
+7. If import_dub says auto-sync failed (wrong release/cut/episode), find another source and try again.
+8. Finish with complete_request once imported, or fail_request if no usable dub can be found. Delete local downloads when done.
+Don't phone, message or announce anything about this job: ADM reports it to the owner."""
+
+
+def build_prompt(job: dict, library_name: str, guidance: str, runtime: dict | None = None) -> str:
     kind = job["kind"]
     details = f" ({job['details']})" if job.get("details") else ""
+    dub = (runtime or {}).get("dub")
+    if dub:
+        lines = []
+        for t in dub.get("targets") or []:
+            ep = f" S{t['season']:02d}E{t['episode']:02d}" if kind == "shows" else ""
+            lines.append(f"- media_id={t['media_id']}{ep}: {t['video_rel']} -> {t['dub_rel']}")
+        return DUB_PROMPT.format(
+            rid=job["id"], lang_name=dub.get("lang_name") or dub.get("lang", ""), lang=dub.get("lang", ""),
+            kind_word=KIND_WORD[kind], title=job["title"], year=f" ({job['year']})" if job.get("year") else "",
+            details=details, notes=f"Notes from the owner: {job['notes']}\n" if job.get("notes") else "",
+            library=library_name, kind=kind, targets="\n".join(lines),
+            guidance=f"Owner's standing guidance for every job:\n{guidance.strip()}\n" if guidance.strip() else "",
+        )
     return PROMPT.format(
         rid=job["id"], kind_word=KIND_WORD[kind], title=job["title"],
         year=f" ({job['year']})" if job.get("year") else "", details=details,
@@ -81,10 +113,12 @@ def gone(path: Path) -> None:
 
 
 def sweep(staging: Path, keep: set[str]) -> None:
-    """Uploads that ended while Kopyo was not there to remove them."""
+    """Uploads and temporary synced dubs that ended while Kopyo was not there to remove them."""
     for p in staging.glob("u_*.part"):
         if p.stem not in keep:
             gone(p)
+    for p in staging.glob("*.synced.mka"):
+        gone(p)
 
 
 def session_name(j: dict) -> str:
@@ -195,12 +229,15 @@ class Jobs:
             return
         token = security.new_token("adj_")
         model = j["model"] or (m.default_model if m else (cfg.agent.telerouter_model if j["runner"] == cfg.agent.default_runner else ""))
+        import json as _json
+        prev_rt = db.runtime(j["id"])
+        keep_rt = {"dub": prev_rt["dub"]} if "dub" in prev_rt else {}
         if not db.move(j["id"], ("queued",), state="starting", token_hash=security.token_hash(token), message="", stage="starting",
                   error="", started=time.time(), attempts=j["attempts"] + 1, nudges=0, session_turns=0,
-                  session_id="", session_name="", runtime="{}"):
+                  session_id="", session_name="", runtime=_json.dumps(keep_rt)):
             return                       # cancelled while we were busy with another job
         db.event(j["id"], "state", "starting the agent" + (f" ({model})" if model else ""))
-        prompt = build_prompt(j, lib.name, cfg.agent.guidance)
+        prompt = build_prompt(j, lib.name, cfg.agent.guidance, prev_rt)
         if m:
             await self._start_ssh(j, m, prompt, token, model)
             return
@@ -266,7 +303,7 @@ class Jobs:
         """Store a just-started turn's runtime without losing what arrived meanwhile: the agent runs from the
         moment it is launched, so it may already have ended the job (cleanup_after) or the owner written to it."""
         cur = self.st.db.runtime(rid)
-        for k in ("cleanup_after", "owner_messages"):
+        for k in ("cleanup_after", "owner_messages", "dub"):
             if k in cur:
                 rt[k] = cur[k]
         self.st.db.set_runtime(rid, rt)

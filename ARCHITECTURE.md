@@ -52,6 +52,9 @@ The Android app keeps films on the phone. `GET /api/media/{id}/offline` says wha
 ## Getting subtitles
 A job exists for every file and chosen language that is missing, and for what people ask for (a film, or always every season and episode of a show). The file being watched goes before all others (`wanted` 2). Candidates are ranked by release, checked (right episode, whole length, talk in every part of a combined episode), and aligned with a text track in the video when there is one: shifted, or stretched for another frame rate. Nothing found: another try after 2, 4, 8 … at most 30 days. An outage stops the queue for ten minutes. Files saved next to the video are never written over somebody else's.
 
+## Dubs (sidecar audio + auto-sync)
+Real dubbed audio tracks live as sidecar files next to the video (`<video>.<lang>.mka`, `.aac`, `.ac3`, `.eac3`, `.opus`, `.mp3`, `.flac`) and are tracked in `dubs`. External dubs use negative audio indices (`-dub.id`) in `/api/play`, `/api/play/{id}/seek`, and `/api/offline`, so Web, `/tv`, and Android select them uniformly; playback uses HLS `copy` (no video re-encode) with a second ffmpeg input. Viewers request a dub from the Sound menu (`POST /api/titles/{key}/dubs`), which dispatches an ADM job (`dub_jobs`). The agent extracts only the dubbed audio stream, uploads it, and calls MCP `import_dub`. `dubsync.py` isolates shared Music & Effects (dropping Center on 5.1+, L−R side channel on stereo), runs windowed FFT cross-correlation + RANSAC across film FPS ratios to detect offset, speed drift, and mid-movie cuts, refines to milliseconds with GCC-PHAT, rejects low-confidence matches back to the agent, and renders the `.mka` sidecar via lossless stream-copy when only a shift is needed (or pitch-preserving `atempo` / crossfaded stitching when drift or cuts are present).
+
 ## Requests
 ```
 new -> searching -> downloading -> importing -> done

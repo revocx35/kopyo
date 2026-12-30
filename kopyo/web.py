@@ -14,7 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.datastructures import MutableHeaders
 
-from . import accounts, acquire, admin, jellyfin, library, markers, meta, offline, playback, security, subfetch, subs, tls
+from . import accounts, acquire, admin, dubs, jellyfin, library, markers, meta, offline, playback, security, subfetch, subs, tls
 from .adm.api import Adm, internal_app
 from .adm.api import register as register_adm
 from .config import ConfigStore
@@ -152,7 +152,19 @@ def create_app(settings: Settings, files: tls.TlsFiles, transport=None) -> FastA
     changed.append(lambda section: fetcher.wake() if section == "subtitles" else None)
     subfetch.register(app, ctx, fetcher)
     adm = Adm(ctx)
+    dub = dubs.Dubs(ctx, lib)
+    dub.adm = adm
+    adm.mcp.dubs = dub
+    lib.on_scan.append(dub.sync_sidecars)
+    lib.after_scan.append(dub.media_changed)
+    dubs.register(app, ctx, dub)
     acq = acquire.Acquire(ctx, adm, lib, titles)
+    _acq_finish = adm.jobs.on_finish
+    def _on_adm_finish(jid: str) -> None:
+        if _acq_finish:
+            _acq_finish(jid)
+        dub.on_adm_finish(jid)
+    adm.jobs.on_finish = _on_adm_finish
     register_adm(app, ctx, adm)
     jelly = jellyfin.Sync(ctx, lib)
     jellyfin.register(app, ctx, jelly)          # before acquire's: its /api/admin/test/{what} takes every name
@@ -160,8 +172,8 @@ def create_app(settings: Settings, files: tls.TlsFiles, transport=None) -> FastA
     changed.append(lambda _section: acq.wake())
     changed.append(lambda section: jelly.settings_changed() if section == "jellyfin" else None)
     lib.on_progress.append(jelly.watched)
-    ctx.services += [titles, tracks, player, keep, marks, adm, acq, fetcher, jelly, lib]
-    app.state.fetcher, app.state.jelly = fetcher, jelly
+    ctx.services += [titles, tracks, dub, player, keep, marks, adm, acq, fetcher, jelly, lib]
+    app.state.fetcher, app.state.jelly, app.state.dubs = fetcher, jelly, dub
     app.state.adm, app.state.acq, app.state.internal = adm, acq, internal_app(ctx, adm)
     app.state.lib, app.state.meta, app.state.player, app.state.marks, app.state.offline = lib, titles, player, marks, keep
 

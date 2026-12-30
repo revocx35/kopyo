@@ -69,7 +69,8 @@ export async function play(view, id, back) {
     if (pending === mine) pending = 0;
   }
   async function use(a, position, mine) {
-    s = a; dur = a.duration || dur; offset = a.offset; audio = a.audio; bSound.hidden = a.audios.length < 2;
+    s = a; dur = a.duration || dur; offset = a.offset; audio = a.audio;
+    if (!dubChosen) wantedDub = [store.get('dub_fetch', ''), ...m.languages, navigator.language.slice(0, 2), 'en'].find(l => m.names[l] && !dubHere(l)) || Object.keys(m.names).find(l => !dubHere(l)) || wantedDub;
     root.dataset.stream = a.mode === 'transcode' ? `${a.height}p, converted on ${a.on === 'CPU' ? 'the processor' : 'the GPU'}` : a.height ? `${a.height}p original` : '';
     tEnd.textContent = clock(dur); track.setAttribute('aria-valuemax', Math.round(dur));
     segs.forEach(x => { x.style.left = `${x.dataset.a / dur * 100}%`; x.style.width = `${(x.dataset.b - x.dataset.a) / dur * 100}%`; });
@@ -383,9 +384,83 @@ export async function play(view, id, back) {
     }, 3000);
     view.end(() => clearInterval(timer));
   }
+  let dubChosen = false;
+  let wantedDub = [store.get('dub_fetch', ''), ...m.languages, navigator.language.slice(0, 2), 'en'].find(l => m.names[l]) || Object.keys(m.names)[0] || 'en';
+  function dubHere(l) { return s?.audios.find(a => a.lang === l); }
+  let dubTimer = null, soundRedraw = null;
+  async function refreshDubs(announce = false) {
+    if (!view.alive) return;
+    const known = new Set((s?.audios || []).map(a => a.index));
+    const prevActive = new Map((m.dubs_active || []).map(j => [j.lang, j]));
+    const d = await get(`/api/media/${id}/dubs`).catch(() => null);
+    if (!view.alive || !d) return;
+    m.dubs_active = d.active || [];
+    if (s && d.audios) s.audios = d.audios;
+    if (announce && d.audios) {
+      for (const a of d.audios) {
+        if (!known.has(a.index) && prevActive.has(a.lang)) toast(`${m.names[a.lang] || language(a.lang)} dub is ready`);
+      }
+      for (const [lang] of prevActive) {
+        if (!m.dubs_active.some(x => x.lang === lang) && !d.audios.some(a => a.lang === lang)) {
+          toast(`Could not get ${m.names[lang] || language(lang)} dub`);
+        }
+      }
+    }
+    if (menu?.owner === bSound && soundRedraw) soundRedraw();
+    if (!m.dubs_active.length && dubTimer) { clearInterval(dubTimer); dubTimer = null; }
+  }
+  function ensureDubPolling() {
+    if (!view.alive || dubTimer || !(m.dubs_active || []).length) return;
+    dubTimer = setInterval(() => refreshDubs(true), 10000);
+  }
+  view.end(() => { if (dubTimer) { clearInterval(dubTimer); dubTimer = null; } });
+  const fetchDub = b => act(b, async () => {
+    const l = wantedDub, show = m.kind === 'show', track = dubHere(l), missing = !track;
+    if (track) {
+      close(); audio = track.index; seek(now(), true);
+      if (!show) return;
+    }
+    const a = await post(`/api/titles/${m.key}/dubs`, { lang: l, first: id });
+    if (!view.alive) return;
+    const name = m.names[l] || language(l);
+    if (a.queued) {
+      m.dubs_active = [...(m.dubs_active || []).filter(x => x.lang !== l), { lang: l, state: a.state || 'working', note: `Looking for ${name} dub` }];
+      ensureDubPolling();
+    }
+    toast(!a.queued ? `${name} audio is already there${show ? ' for every episode' : ''}` : !show ? `Looking for ${name} dub` :
+      `Looking for ${name} dub for ${a.queued} ${a.queued === 1 ? 'episode' : 'episodes'}`);
+    if (missing) close();
+  });
   function soundMenu(el) {
-    fill(el, h('h4', 'Sound'), s?.audios.map(a => opt(a.lang ? language(a.lang) : `Track ${a.index}`, a.index === audio, () => { close(); audio = a.index; seek(now(), true); },
-      [a.title, a.channels > 6 ? '7.1' : a.channels > 2 ? '5.1' : a.channels === 2 ? 'Stereo' : 'Mono'].filter(Boolean).join(', '))), !s?.audios.length && h('p', 'No sound track'));
+    const words = x => x?.getAttribute('aria-label') || x?.textContent;
+    const re = () => {
+      if (!el.isConnected) return;
+      const was = el.contains(document.activeElement) && words(document.activeElement), keep = el.scrollTop;
+      fill(el, inner());
+      el.scrollTop = keep;
+      (was && [...el.querySelectorAll('button,select')].find(x => words(x) === was) || el.querySelector('[aria-checked=true]'))?.focus({ preventScroll: true, focusVisible: false });
+    };
+    soundRedraw = re;
+    const ch = n => n > 6 ? '7.1' : n > 2 ? '5.1' : n === 2 ? 'Stereo' : 'Mono';
+    const srcLabel = { video: 'In the video', file: 'File', adm: 'Dub' };
+    const inner = () => [
+      h('h4', 'Sound'),
+      (s?.audios || []).map(a => opt(
+        a.lang ? language(a.lang) : (a.index < 0 ? 'Dub' : `Track ${a.index}`),
+        a.index === audio,
+        () => { close(); audio = a.index; seek(now(), true); },
+        [a.title, ch(a.channels), srcLabel[a.source]].filter(Boolean).join(', '),
+      )),
+      !s?.audios?.length && h('p', 'No sound track'),
+      (m.dubs_active || []).map(j => h('p.now', h('small', j.note || `Looking for ${m.names[j.lang] || language(j.lang)} dub`))),
+      m.dubs_enabled && [
+        h('h4', 'Get dub'),
+        h('.fetch', select(Object.entries(m.names), wantedDub, x => { dubChosen = true; wantedDub = x; store.set('dub_fetch', x); }, 'Language'),
+          button(m.kind === 'show' ? 'Get for the whole show' : 'Get dub', fetchDub, '', 'down')),
+      ],
+    ];
+    re();
+    refreshDubs(false);
   }
   function qualityMenu(el) {
     const set = q => { close(); quality = q; store.set('quality', q); seek(now(), true); }, src = s?.source_height || 1080;
@@ -456,6 +531,7 @@ export async function play(view, id, back) {
   }
   view.shown = () => {
     awake(); loop();
+    ensureDubPolling();
     begin(start).then(() => {
       const last = store.get('sub', undefined), spoken = s?.audios.find(a => a.index === audio)?.lang;
       if (!picks && last !== null && !(last === undefined && spoken && spoken === m.languages[0])) { const x = prefer(); if (x) pickSub(x, true); }

@@ -8,7 +8,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 - `kopyo/web.py`: app assembly, the guard (sessions, CSRF, admin role, headers), static files. `accounts.py`, `security.py`: sign-in.
 - `config.py` (settings from the UI, `data/config.json`), `settings.py` (`KOPYO_*` environment), `db.py` (schema), `ctx.py` (what every part shares).
 - `library.py`, `names.py`, `probe.py`, `meta.py`: scanning, identifying, progress, artwork. `shelves.py`: which rows Home shows (pure functions, no database). `files.py`: changing files in folders others write to.
-- `playback.py`, `transcode.py`: sessions and ffmpeg. `offline.py`: files for keeping on a phone. `markers.py`: intros and credits. `subs.py`: showing subtitles. `subfetch.py`: getting them.
+- `playback.py`, `transcode.py`: sessions and ffmpeg. `offline.py`: files for keeping on a phone. `markers.py`: intros and credits. `subs.py`: showing subtitles. `subfetch.py`: getting them. `dubs.py`: sidecar dubbed audio tracks and ADM dub jobs. `dubsync.py`: M&E audio auto-sync (FFT + GCC-PHAT, lossless stream-copy for simple shifts, pitch-preserving re-encode for drift/cuts).
 - `jellyfin.py`: keeping what people watched the same in Jellyfin.
 - `acquire.py` (requests, the state machine), `arr.py` (Radarr, Sonarr, qBittorrent clients).
 - `kopyo/adm/`: the built-in ADM, taken from the stand-alone ADM project. `jobs.py` job loop, `mcp.py` the agents' tools, `api.py` agent endpoints and admin settings, `sshrun.py` agents over SSH, `remote.py` telerouter, `library.py` placing files.
@@ -20,7 +20,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 4        # 279 tests, about 75 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 4        # 289 tests, about 40 s, needs ffmpeg and ffprobe
 /usr/local/bin/heavy node tests/captions.cjs  # 3 playback scenarios including selecting existing subtitles, with Playwright, Chromium and ffmpeg
 /usr/local/bin/heavy node tests/ui.cjs   # 3 browser scenarios, needs Playwright and Chromium
 .venv/bin/ruff check kopyo tests

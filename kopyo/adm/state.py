@@ -27,6 +27,7 @@ class Store:
 
 class State:
     def __init__(self, ctx: Ctx):
+        self.ctx = ctx
         self.settings, self.store, self.fs, self.stream = ctx.settings, Store(ctx), ctx.fs, ctx.stream
         self.db = Db(ctx.store.path.parent / "adm.db")
         self.own_cert = bool(ctx.settings.tls_cert)

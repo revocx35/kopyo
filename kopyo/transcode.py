@@ -9,7 +9,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from .probe import ProbeError, run, source
+from .probe import ProbeError, audio_source, run, source
 
 log = logging.getLogger("kopyo.transcode")
 SEGMENT = 4
@@ -31,9 +31,11 @@ class Gpu:
 class Plan:
     mode: str                            # direct | copy | transcode
     height: int = 0
-    audio: int | None = None             # stream index
+    audio: int | None = None             # stream index (>=0 embedded, <0 external dub id)
     copy_audio: bool = False
     reason: str = ""
+    audio_path: str = ""                 # sidecar dub file path when audio is external
+    audio_delay: float = 0.0             # >0 delays external dub relative to video t=0; <0 trims dub
 
 
 async def detect_gpu(ffmpeg: str, want: str) -> Gpu:
@@ -91,8 +93,10 @@ def for_display(info: dict, path: str) -> dict:
 def plan(info: dict, caps: set[str], max_height: int = 0, audio: int | None = None) -> Plan:
     v = info["video"]
     tracks = info["audio"]
-    a = next((t for t in tracks if t["index"] == audio), None) or next((t for t in tracks if t["default"]), None) or (tracks[0] if tracks else None)
+    a = next((t for t in tracks if t["index"] == audio), None) or next((t for t in tracks if t.get("default")), None) or (tracks[0] if tracks else None)
     aidx = a["index"] if a else None
+    ext = str(a.get("external_path") or "") if a else ""
+    adelay = float(a.get("audio_delay") or 0.0) if a else 0.0
     src_h = source_height(v)
     why = "Side by side 3D" if v.get("full_sbs") else video_ok(v, caps)
     if not why and max_height and src_h > max_height:
@@ -100,11 +104,12 @@ def plan(info: dict, caps: set[str], max_height: int = 0, audio: int | None = No
     aac_ok = not a or a["codec"] == "aac" and a["channels"] <= 6 and a.get("profile", "") in ("", "LC", "HE-AAC", "HE-AACv2") or a["codec"] in ("ac3", "eac3", "opus", "flac", "mp3") and a["codec"] in caps
     if why:
         cap = min(max_height or 1080, 1080 if v["hdr"] or src_h > 1080 else src_h)
-        return Plan("transcode", next((h for h in reversed(HEIGHTS) if h <= max(cap, 360)), 360), aidx, bool(a and a["codec"] == "aac" and a["channels"] <= 2), why)
-    is_first = not a or a is tracks[0]
-    if aac_ok and is_first and any(c in info["container"].split(",") for c in ("mp4", "mov")) and v["codec"] in ("h264", "hevc", "av1"):
+        return Plan("transcode", next((h for h in reversed(HEIGHTS) if h <= max(cap, 360)), 360), aidx, bool(a and not ext and a["codec"] == "aac" and a["channels"] <= 2), why, ext, adelay)
+    is_first = not a or (a is tracks[0] and not ext)
+    if not ext and aac_ok and is_first and any(c in info["container"].split(",") for c in ("mp4", "mov")) and v["codec"] in ("h264", "hevc", "av1"):
         return Plan("direct", src_h, aidx, True)
-    return Plan("copy", src_h, aidx, bool(a and aac_ok and a["codec"] != "mp3"), "" if aac_ok else f"{a['codec'].upper()} sound")
+    # External sidecar dubs are always decoded/re-timed during HLS muxing so seeking & delays are sample-accurate with zero cluster preroll
+    return Plan("copy", src_h, aidx, bool(a and not ext and aac_ok and a["codec"] != "mp3"), "" if aac_ok or ext else f"{a['codec'].upper()} sound", ext, adelay)
 
 
 def _scale(w: int, h: int, height: int) -> tuple[int, int]:
@@ -143,7 +148,21 @@ def _convert(v: dict, height: int, kbit: int, gpu: Gpu, hevc: bool = False, stea
     return [], [*enc, "-vf", ",".join(vf)]
 
 
-def command(ffmpeg: str, path: str, info: dict, p: Plan, start: float, out_dir: str, gpu: Gpu, fd: int | None = None) -> list[str]:
+def _ext_audio_args(audio_path: str, audio_fd: int | None, target: float) -> tuple[list[str], list[str]]:
+    """Input options and audio filter to align an external sidecar audio track accurately to `target` seconds
+    (zero Matroska cluster preroll, preserves negative/positive delays)."""
+    if target < -0.002:
+        delay_ms = round(-target * 1000)
+        return [*audio_source(audio_path, audio_fd)], [f"adelay={delay_ms}:all=1", "asetpts=PTS-STARTPTS"]
+    fast = max(0.0, target - 2.0)
+    fine = max(0.0, target - fast)
+    pre = ["-ss", f"{fast:.3f}"] if fast > 0 else []
+    af = [f"atrim=start={fine:.4f}", "asetpts=PTS-STARTPTS"] if fine > 0.002 else ["asetpts=PTS-STARTPTS"]
+    return [*pre, *audio_source(audio_path, audio_fd)], af
+
+
+def command(ffmpeg: str, path: str, info: dict, p: Plan, start: float, out_dir: str, gpu: Gpu,
+            fd: int | None = None, audio_fd: int | None = None, video_offset: float | None = None) -> list[str]:
     v = info["video"]
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
     if p.mode == "transcode":
@@ -154,11 +173,23 @@ def command(ffmpeg: str, path: str, info: dict, p: Plan, start: float, out_dir: 
         cmd += ["-noaccurate_seek"]
     if start > 0:
         cmd += ["-ss", f"{start:.3f}"]
-    cmd += [*source(path, fd), "-map", f"0:{v['index']}"]
-    if p.audio is not None:
+    cmd += [*source(path, fd)]
+    ext_af: list[str] = []
+    if p.audio_path:
+        # Align external audio to the actual video keyframe (video_offset) minus the dub's playback delay
+        actual_start = start if video_offset is None else video_offset
+        inp_a, ext_af = _ext_audio_args(p.audio_path, audio_fd, actual_start - p.audio_delay)
+        cmd += inp_a
+    cmd += ["-map", f"0:{v['index']}"]
+    if p.audio_path:
+        cmd += ["-map", "1:a:0"]
+    elif p.audio is not None:
         cmd += ["-map", f"0:{p.audio}"]
     cmd += ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", *enc]
-    if p.audio is not None:
+    if p.audio_path:
+        af_str = ",".join([*ext_af, "aresample=async=1000"])
+        cmd += ["-c:a", "aac", "-ac", "2", "-b:a", "192k", "-af", af_str]
+    elif p.audio is not None:
         cmd += ["-c:a", "copy"] if p.copy_audio else ["-c:a", "aac", "-ac", "2", "-b:a", "192k", "-af", "aresample=async=1000"]
     return cmd + ["-max_muxing_queue_size", "2048", "-avoid_negative_ts", "make_zero", "-f", "hls", "-hls_time", str(SEGMENT),
                   "-hls_playlist_type", "event", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4", "-hls_flags",
@@ -182,14 +213,23 @@ def file_size(info: dict, height: int, hevc: bool) -> int:
     return round((video * 3 / 4 + (sound if info["audio"] else 0)) * 1000 / 8 * info["duration"])
 
 
-def file_command(ffmpeg: str, path: str, info: dict, height: int, hevc: bool, audio: int | None, out: str, gpu: Gpu, fd: int | None = None) -> list[str]:
+def file_command(ffmpeg: str, path: str, info: dict, height: int, hevc: bool, audio: int | None, out: str, gpu: Gpu,
+                 fd: int | None = None, audio_path: str = "", audio_fd: int | None = None, audio_delay: float = 0.0) -> list[str]:
     """An MP4 with one picture and one sound track, its index in front. Progress goes to stdout."""
     v = info["video"]
     kbit, sound = file_rates(height, hevc)
     before, enc = _convert(v, height, kbit, gpu, hevc, steady=True)
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1", "-stats_period", "1", *before,
-           *source(path, fd), "-map", f"0:{v['index']}"]
-    if audio is not None:
+           *source(path, fd)]
+    ext_af: list[str] = []
+    if audio_path:
+        inp_a, ext_af = _ext_audio_args(audio_path, audio_fd, -audio_delay)
+        cmd += inp_a
+    cmd += ["-map", f"0:{v['index']}"]
+    if audio_path:
+        af_str = ",".join([*ext_af, "aresample=async=1000"])
+        cmd += ["-map", "1:a:0", "-c:a", "aac", "-ac", "2", "-b:a", f"{sound}k", "-af", af_str]
+    elif audio is not None:
         cmd += ["-map", f"0:{audio}", "-c:a", "aac", "-ac", "2", "-b:a", f"{sound}k", "-af", "aresample=async=1000"]
     return cmd + ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", *enc, "-max_muxing_queue_size", "2048",
                   "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", "-f", "mp4", out]

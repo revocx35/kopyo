@@ -182,12 +182,24 @@ class Offline:
 
     async def _convert(self, j: dict, info: dict, gpu: Gpu, part: Path) -> str:
         """'' when it worked, else why not."""
+        audio_path = ""
+        audio_delay = 0.0
+        if j["audio"] is not None and j["audio"] < 0:
+            row = self.ctx.db.one("SELECT path, sync_offset FROM dubs WHERE id=? AND media_id=?", (-j["audio"], j["media_id"]))
+            if not row:
+                return "that dub track is gone"
+            audio_path = row["path"]
+            audio_delay = float(row["sync_offset"] or 0.0)
         try:
-            async with self.ctx.opened(j["path"]) as fd:
-                cmd = transcode.file_command(self.ctx.settings.ffmpeg, j["path"], info, j["height"], j["codec"] == "hevc", j["audio"], str(part), gpu, fd)
+            async with contextlib.AsyncExitStack() as stack:
+                fd = await stack.enter_async_context(self.ctx.opened(j["path"]))
+                afd = await stack.enter_async_context(self.ctx.opened(audio_path)) if audio_path else None
+                pass_fds = (fd, afd) if afd is not None else (fd,)
+                cmd = transcode.file_command(self.ctx.settings.ffmpeg, j["path"], info, j["height"], j["codec"] == "hevc",
+                                             j["audio"], str(part), gpu, fd, audio_path, afd, audio_delay=audio_delay)
                 nice = shutil.which("nice")
                 self.proc = p = await asyncio.create_subprocess_exec(*([nice, "-n", "10"] if nice else []), *cmd, stdin=asyncio.subprocess.DEVNULL,
-                                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, pass_fds=(fd,))
+                                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, pass_fds=pass_fds)
         except OSError as e:
             return str(e)
         errors, paused = bytearray(), False
@@ -228,7 +240,7 @@ class Want(BaseModel):
     media_id: int
     height: int = Field(default=0, ge=0, le=1080)            # 0 = the original file
     codec: Literal["h264", "hevc"] = "h264"
-    audio: int | None = Field(default=None, ge=0, le=500)
+    audio: int | None = Field(default=None, ge=-1_000_000, le=1_000_000)
 
 
 def register(app: FastAPI, ctx: Ctx, off: Offline) -> None:
@@ -239,7 +251,10 @@ def register(app: FastAPI, ctx: Ctx, off: Offline) -> None:
         info = loads(m["probe"], None) if m else None
         if not m or not info:
             raise HTTPException(404, "That file is not there any more.")
-        return m, transcode.for_display(info, m["path"])
+        info = transcode.for_display(info, m["path"])
+        if getattr(app.state, "dubs", None):
+            info = app.state.dubs.with_dubs(m["id"], info)
+        return m, info
 
     def view(j: dict) -> dict:
         now = j["id"] == off.now and j["state"] == "converting"
@@ -260,7 +275,7 @@ def register(app: FastAPI, ctx: Ctx, off: Offline) -> None:
         return {"media_id": media_id, "duration": info["duration"], "smaller": choices(info, m["size"], off.player.gpu, off.room),
                 "original": {"size": m["size"], "height": transcode.source_height(v), "codec": v["codec"], "bits": v["bits"], "hdr": v["hdr"],
                              "container": info["container"]},
-                "audios": [{k: a[k] for k in ("index", "lang", "title", "channels", "codec", "default")} for a in info["audio"]]}
+                "audios": [{k: a[k] for k in ("index", "lang", "title", "channels", "codec", "default")} | {"source": a.get("source", "video")} for a in info["audio"]]}
 
     @app.get("/api/offline")
     async def mine(request: Request):

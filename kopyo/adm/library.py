@@ -22,8 +22,9 @@ from .. import files
 
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".ts", ".m2ts", ".wmv", ".mpg", ".mpeg", ".ogv"}
 SUBS = {".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup"}
+AUDIO = {".mka", ".aac", ".ac3", ".eac3", ".opus", ".mp3", ".flac", ".ogg", ".wav"}
 ART = {".jpg", ".jpeg", ".png", ".webp", ".nfo"}
-ALLOWED = {"movies": VIDEO | SUBS | ART, "shows": VIDEO | SUBS | ART}
+ALLOWED = {"movies": VIDEO | SUBS | AUDIO | ART, "shows": VIDEO | SUBS | AUDIO | ART}
 MAX_COMPONENT = 200
 MAX_PATH = 900
 

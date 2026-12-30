@@ -220,10 +220,13 @@ class Player:
             at = s.offset + 0.2 if s.plan.mode == "copy" and s.offset else s.offset
             s.errors = bytearray()
             try:
-                async with self.ctx.opened(s.media["path"]) as fd:
-                    cmd = transcode.command(self.ctx.settings.ffmpeg, s.media["path"], s.info, s.plan, at, str(d), gpu, fd)
+                async with contextlib.AsyncExitStack() as stack:
+                    fd = await stack.enter_async_context(self.ctx.opened(s.media["path"]))
+                    afd = await stack.enter_async_context(self.ctx.opened(s.plan.audio_path)) if s.plan.audio_path else None
+                    pass_fds = (fd, afd) if afd is not None else (fd,)
+                    cmd = transcode.command(self.ctx.settings.ffmpeg, s.media["path"], s.info, s.plan, at, str(d), gpu, fd, afd, video_offset=s.offset)
                     s.proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-                                                                  stderr=asyncio.subprocess.PIPE, pass_fds=(fd,))
+                                                                  stderr=asyncio.subprocess.PIPE, pass_fds=pass_fds)
             except OSError as e:
                 raise HTTPException(404, "That file can't be read right now.") from e
             s.drain = asyncio.create_task(drain(s.proc.stderr, s.errors))
@@ -333,13 +336,13 @@ class Play(BaseModel):
     position: float = Field(default=0, ge=0, le=1_000_000, allow_inf_nan=False)
     caps: list[str] = Field(default_factory=list, max_length=40)
     max_height: int = Field(default=0, ge=0, le=4320)
-    audio: int | None = Field(default=None, ge=0, le=500)
+    audio: int | None = Field(default=None, ge=-1_000_000, le=1_000_000)
 
 
 class Seek(BaseModel):
     position: float = Field(ge=0, le=1_000_000, allow_inf_nan=False)
     max_height: int | None = Field(default=None, ge=0, le=4320)
-    audio: int | None = Field(default=None, ge=0, le=500)
+    audio: int | None = Field(default=None, ge=-1_000_000, le=1_000_000)
 
 
 class Ping(BaseModel):
@@ -361,7 +364,7 @@ def register(app: FastAPI, ctx: Ctx, player: Player) -> None:
         return {"id": s.id, "mode": s.plan.mode, "offset": 0 if direct else s.offset, "duration": s.info["duration"],
                 "url": f"/api/play/{s.id}/file" if direct else f"/api/play/{s.id}/{s.gen}/index.m3u8", "height": s.plan.height, "on": s.on,
                 "reason": s.plan.reason, "audio": s.plan.audio, "max_height": s.max_height,
-                "audios": [{k: a[k] for k in ("index", "lang", "title", "channels", "codec")} for a in s.info["audio"]],
+                "audios": [{k: a[k] for k in ("index", "lang", "title", "channels", "codec")} | {"source": a.get("source", "video")} for a in s.info["audio"]],
                 "source_height": transcode.source_height(s.info["video"])}
 
     def find(sid: str, request: Request) -> Session:
@@ -378,6 +381,8 @@ def register(app: FastAPI, ctx: Ctx, player: Player) -> None:
         if not m or not info or m["gone"] or not await there(m["path"]):
             raise HTTPException(404, "That file is not there any more.")
         info = transcode.for_display(info, m["path"])
+        if getattr(app.state, "dubs", None):
+            info = app.state.dubs.with_dubs(m["id"], info)
         caps = set(body.caps) & CAPS
         plan = transcode.plan(info, caps, body.max_height, body.audio)
         mine = sorted((s for s in player.sessions.values() if s.user["id"] == request.state.user["id"]), key=lambda s: s.seen)
@@ -394,6 +399,10 @@ def register(app: FastAPI, ctx: Ctx, player: Player) -> None:
     async def seek(sid: str, body: Seek, request: Request):
         """Another position, quality or sound track."""
         s = find(sid, request)
+        if getattr(app.state, "dubs", None):
+            base = loads(s.media["probe"], None)
+            if base:
+                s.info = app.state.dubs.with_dubs(s.media["id"], transcode.for_display(base, s.media["path"]))
         await player.go(s, body.position, s.max_height if body.max_height is None else body.max_height, s.audio if body.audio is None else body.audio)
         return answer(s)
 

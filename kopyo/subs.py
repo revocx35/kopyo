@@ -323,11 +323,15 @@ def register(app: FastAPI, ctx: Ctx, subs: Subs) -> None:
             raise HTTPException(404, "That file is gone.")
         nxt = db.one("SELECT id, season, episode FROM media WHERE gone=0 AND title_id=? AND (season, episode) > (?, ?) ORDER BY season, episode, size DESC LIMIT 1",
                      (m["title_id"], m["season"], max(m["episode"], m["episode_end"]))) if m["kind"] == "show" else None
+        dubs_svc = getattr(app.state, "dubs", None)
+        dubs_ok = bool(dubs_svc and dubs_svc.can_request(request.state.user)[0])
         out = {"media_id": media_id, "now": time.time(), "key": m["imdb"] or f"l{m['title_id']}", "title": m["title"], "kind": m["kind"], "season": m["season"],
                 "episode": m["episode"], "duration": m["duration"], "subtitles": subs.tracks(media_id), "delays": subs.delays(request.state.user["id"], m),
                 "markers": {r["kind"]: [r["start"], r["end"]] for r in db.q("SELECT * FROM markers WHERE media_id=?", (media_id,))},
                 "next": {"media_id": nxt["id"], "season": nxt["season"], "episode": nxt["episode"]} if nxt else None,
-                "skip_mode": ctx.cfg.playback.skip_mode, "languages": ctx.cfg.subtitles.languages, "names": LANGS}
+                "skip_mode": ctx.cfg.playback.skip_mode, "languages": ctx.cfg.subtitles.languages, "names": LANGS,
+                "dubs_enabled": dubs_ok,
+                "dubs_active": dubs_svc.active_jobs(media_id, m["title_id"]) if dubs_svc else []}
 
         app.state.meta.native.apply(out)
         return out

@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".ts", ".m2ts", ".wmv", ".mpg", ".mpeg", ".ogv"}
 SUBS = {".srt", ".vtt", ".ass", ".ssa"}
+AUDIO = {".mka", ".aac", ".ac3", ".eac3", ".opus", ".mp3", ".flac"}
 SKIP_DIRS = {"extras", "featurettes", "behind the scenes", "deleted scenes", "interviews", "trailers", "samples", "sample",
              "shorts", "scenes", "other", "subs", "subtitles", "@eadir", "#recycle", "lost+found"}
 SKIP_FILE = re.compile(r"(^|[ ._-])(sample|trailer|featurette|behindthescenes|deleted|interview)$", re.IGNORECASE)

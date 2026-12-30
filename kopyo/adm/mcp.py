@@ -22,8 +22,9 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .. import __version__
-from ..probe import ProbeError, probe
+from .. import __version__, dubsync
+from ..db import loads
+from ..probe import ProbeError, probe, probe_audio
 from ..security import Locked, bearer, new_token, token_hash
 from . import library
 from .config import via_telerouter
@@ -78,6 +79,7 @@ class McpServer:
         self.tools: dict[str, Tool] = {}
         self.imports: dict[str, asyncio.Task] = {}      # upload id -> its import, while it runs or until its result is read
         self.closing = False
+        self.dubs = None
         self._define()
 
     async def stop(self) -> None:
@@ -144,15 +146,23 @@ class McpServer:
         @tool("get_request", "The media request you are fulfilling, its target library and the upload rules.", _obj({}))
         async def get_request(job):
             lib, _root = await self._lib(job)
-            return {"id": job["id"], "kind": job["kind"], "title": job["title"], "year": job["year"],
-                    "details": job["details"], "notes": job["notes"],
-                    "target_folder": job["folder"],
-                    "library": {"name": lib.name, "kind": lib.kind,
-                                "allowed_file_types": sorted(library.ALLOWED[lib.kind])},
-                    "owner_guidance": self.st.store.config.agent.guidance,
-                    "uploads": "start_upload(filename, size_bytes) per file gives a curl command with a one-time "
-                               "token for that file; then import_media(upload_id, path)",
-                    "imported_so_far": [i["path"] for i in db.imports(job["id"])]}
+            rt = db.runtime(job["id"])
+            dub = rt.get("dub")
+            out = {"id": job["id"], "kind": job["kind"], "title": job["title"], "year": job["year"],
+                   "details": job["details"], "notes": job["notes"],
+                   "target_folder": job["folder"],
+                   "library": {"name": lib.name, "kind": lib.kind,
+                               "allowed_file_types": sorted(library.ALLOWED[lib.kind])},
+                   "owner_guidance": self.st.store.config.agent.guidance,
+                   "uploads": ("start_upload(filename, size_bytes) per audio file gives a curl command; "
+                               "then import_dub(upload_id, media_id) to auto-sync and place it next to the video"
+                               if dub else
+                               "start_upload(filename, size_bytes) per file gives a curl command with a one-time "
+                               "token for that file; then import_media(upload_id, path)"),
+                   "imported_so_far": [i["path"] for i in db.imports(job["id"])]}
+            if dub:
+                out["dub"] = dub
+            return out
 
         @tool("report_progress", "Tell the owner what you are doing now (shown in ADM).",
               _obj({"stage": {"type": "string", "enum": STAGES},
@@ -210,11 +220,12 @@ class McpServer:
             u = db.new_upload(job["id"], name, size, token_hash(token))
             db.event(job["id"], "progress", f"uploading {name} ({human(size)})")
             base = self._base(job)
+            is_dub = bool(db.runtime(job["id"]).get("dub"))
             return {"upload_id": u["id"], "url": f"{base}/upload/{u['id']}",
                     "command": self._curl(base, u["id"], token, name),
                     "resume": "if it breaks off: upload_status, then the same command with "
                               "-C <received_bytes> to continue",
-                    "then": "import_media(upload_id, path inside the library)"}
+                    "then": "import_dub(upload_id, media_id)" if is_dub else "import_media(upload_id, path inside the library)"}
 
         @tool("upload_status", "How many bytes of an upload arrived.", _obj({"upload_id": S}, ["upload_id"]))
         async def upload_status(job, upload_id: str):
@@ -231,6 +242,8 @@ class McpServer:
                                                   "'Show/Season 01/Show - S01E02 - Title.mkv'"}},
                    ["upload_id", "path"]))
         async def import_media(job, upload_id: str, path: str):
+            if db.runtime(job["id"]).get("dub"):
+                raise ToolError("this is a dub job; use import_dub(upload_id, media_id) so the audio is auto-synced")
             lib, root = await self._lib(job)
             u = db.upload(str(upload_id))
             if not u or u["request_id"] != job["id"]:
@@ -253,13 +266,50 @@ class McpServer:
             self.imports.pop(u["id"], None)
             return task.result()
 
+        @tool("import_dub", "Auto-sync an uploaded dub audio file against an existing library video and save it as a .mka sidecar next to the video.",
+              _obj({"upload_id": S,
+                    "media_id": {"type": "integer", "minimum": 1, "description": "media_id from get_request().dub.targets"}},
+                   ["upload_id", "media_id"]))
+        async def import_dub(job, upload_id: str, media_id: int):
+            lib, root = await self._lib(job)
+            dub = db.runtime(job["id"]).get("dub")
+            if not dub:
+                raise ToolError("this request is not a dub job; use import_media")
+            target = next((t for t in dub.get("targets") or [] if int(t["media_id"]) == int(media_id)), None)
+            if not target:
+                raise ToolError(f"media_id {media_id} is not one of this job's dub targets")
+            u = db.upload(str(upload_id))
+            if not u or u["request_id"] != job["id"]:
+                raise ToolError("no such upload")
+            if u["state"] == "imported":
+                want_rel = str(library.clean_rel(str(target["dub_rel"])))
+                if u["placed"] != want_rel:
+                    raise ToolError("this upload was already imported for a different target")
+                self.imports.pop(u["id"], None)
+                return {"imported": u["placed"], "library": lib.name, "media_id": int(media_id), "lang": dub["lang"]}
+            if u["state"] != "complete":
+                raise ToolError(f"the upload is {u['state']} ({u['received']} of {u['size']} bytes)")
+            task = self.imports.get(u["id"])
+            if not task:
+                task = self.imports[u["id"]] = asyncio.create_task(self._import_dub(job["id"], u["id"], lib, root, target, dub))
+                task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            await asyncio.wait({task}, timeout=90)
+            if not task.done():
+                return {"state": "importing", "note": "still syncing and placing the dub. Call import_dub again with the same arguments in a minute"}
+            self.imports.pop(u["id"], None)
+            return task.result()
+
         @tool("complete_request", "Finish the request after importing everything. Ends the job.",
               _obj({"summary": {**S, "description": "what you imported, the quality and where it came from"}},
                    ["summary"]))
         async def complete_request(job, summary: str):
             if any(not t.done() and (db.upload(uid) or {}).get("request_id") == job["id"] for uid, t in self.imports.items()):
                 raise ToolError("a file is still being copied into the library: call import_media again until it says imported")
-            if not any(library.PurePosixPath(i["path"]).suffix.lower() in library.VIDEO for i in db.imports(job["id"])):
+            dub = db.runtime(job["id"]).get("dub")
+            if dub:
+                if not dub.get("imported_targets"):
+                    raise ToolError("no dub audio was synced and imported yet: call import_dub first (or fail_request)")
+            elif not any(library.PurePosixPath(i["path"]).suffix.lower() in library.VIDEO for i in db.imports(job["id"])):
                 raise ToolError("no video was imported yet: import_media first (or fail_request)")
             await self.st.jobs.finish(job["id"], "done", summary=str(summary)[:4000], by_agent=True)
             return {"ok": True, "note": "thanks; delete the job folder's downloads now. ADM will close this session."}
@@ -307,6 +357,91 @@ class McpServer:
         db.update(rid, stage="importing", message=f"imported {rel}")
         db.event(rid, "import", f"{lib.name}: {rel} ({human(size)})")
         return {"imported": rel, "library": lib.name, "size": size}
+
+    async def _import_dub(self, rid: str, uid: str, lib, root, target: dict, dub: dict) -> dict:
+        db, src = self.st.db, self.st.jobs.staged(uid)
+        ctx = self.st.ctx
+        mid = int(target["media_id"])
+        lang_code = str(dub["lang"])
+        lang_name = str(dub.get("lang_name") or lang_code)
+        m = ctx.db.one("SELECT * FROM media WHERE id=? AND gone=0", (mid,))
+        vinfo = loads(m["probe"], None) if m else None
+        if not m or not vinfo:
+            raise ToolError("the target video is no longer in the library")
+        pinned = (m["size"], m["mtime"])
+        try:
+            dinfo = await probe_audio(ctx.settings.ffprobe, str(src))
+            if not dinfo["duration"]:
+                raise ProbeError("audio has no length")
+        except ProbeError as e:
+            raise ToolError(f"this is not a playable audio file ({e}); find another copy") from e
+
+        free = await self.st.fs(free_in, self.st.settings.staging, wait=30)
+        if free < max(src.stat().st_size * 2, 512 * 1024 * 1024):
+            raise ToolError("not enough free staging space to render the synced dub")
+
+        db.update(rid, stage="verifying", message=f"auto-syncing {lang_name} dub")
+        synced = src.with_suffix(".synced.mka")
+        try:
+            try:
+                async with ctx.opened(m["path"]) as vfd:
+                    plan = await dubsync.plan_sync(ctx.settings.ffmpeg, ctx.settings.ffprobe, m["path"], vinfo, str(src), video_fd=vfd)
+                await dubsync.render_synced(ctx.settings.ffmpeg, str(src), dinfo, plan, synced,
+                                            lang_code=lang_code, title=lang_name, ffprobe=ctx.settings.ffprobe)
+                out_info = await probe_audio(ctx.settings.ffprobe, str(synced))
+            except dubsync.SyncError as e:
+                raise ToolError(f"Auto-sync failed: {e} Find another dubbed copy and try again.") from e
+            except (ProbeError, OSError) as e:
+                raise ToolError(f"Could not sync this dub ({e}); try another copy.") from e
+
+            # Verify the target video was not replaced while syncing
+            m_now = ctx.db.one("SELECT size, mtime, gone FROM media WHERE id=?", (mid,))
+            if not m_now or m_now["gone"] or (m_now["size"], m_now["mtime"]) != pinned:
+                raise ToolError("the target video changed while syncing; retry the dub request")
+
+            def active() -> bool:
+                return (db.request(rid) or {}).get("state") in ACTIVE
+
+            def wanted() -> bool:
+                return not self.closing and active()
+
+            dub_rel = str(target["dub_rel"])
+            try:
+                db.set_upload(uid, placed=str(library.clean_rel(dub_rel)), made="")
+                rel, size, new = await asyncio.to_thread(library.place, synced, root, lib.kind, dub_rel, wanted,
+                                                         lambda which: db.set_upload(uid, made=which))
+            except library.LibraryError as e:
+                raise ToolError(str(e)) from e
+            except OSError as e:
+                raise ToolError(f"could not write into the library ({e.__class__.__name__}: {e.strerror})") from e
+
+            if not active():
+                await asyncio.to_thread(library.take_back, root, rel, new)
+                raise ToolError("the request has ended")
+        finally:
+            synced.unlink(missing_ok=True)
+
+        full_path = str(root / rel)
+        mark = f"{new.st_ino}:{new.st_size}:{new.st_mtime_ns}" if new is not None else ""
+        if self.dubs:
+            self.dubs.attach(mid, lang_code, full_path, out_info, plan, title=lang_name, mark=mark, source="adm")
+        # Record verified import on the dub runtime so complete_request enforces import_dub
+        rt = db.runtime(rid)
+        if "dub" in rt:
+            done_ids = list(rt["dub"].get("imported_targets") or [])
+            if mid not in done_ids:
+                done_ids.append(mid)
+            rt["dub"]["imported_targets"] = done_ids
+            db.set_runtime(rid, rt)
+        db.imported(uid, rid, lib.id, rel, size)
+        self.st.pool.submit(src.unlink, True)
+        summary = f"synced {rel} ({plan.mode}, offset {plan.offset:+.3f}s, ratio {plan.ratio:.5f}, conf {plan.confidence:.2f})"
+        db.update(rid, stage="importing", message=summary)
+        db.event(rid, "import", f"{lib.name}: {summary}")
+        return {"imported": rel, "library": lib.name, "size": size, "media_id": mid, "lang": lang_code,
+                "sync": {"offset_s": plan.offset, "ratio": plan.ratio, "confidence": plan.confidence,
+                         "mode": plan.mode, "anchors": plan.anchors, "fine_std_ms": plan.fine_std_ms,
+                         "playback_delay_s": plan.playback_delay}}
 
     # -- protocol -----------------------------------------------------------------------------------
     async def handle(self, request: Request, ip: str, throttle) -> Response:
