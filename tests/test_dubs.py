@@ -163,6 +163,9 @@ def test_dub_security_member_auth_sanitized_notes_and_import_media_blocked(admin
     assert admin.get(f"/api/media/{m['id']}").json()["dubs_enabled"] is True
     assert admin.post(f"/api/titles/{key}/dubs", json={"lang": "tr", "first": m["id"]}).status_code == 200
 
+    assert "Turkish dub for" in admin.get("/api/adm/activity").json()[0]["text"]
+    assert member.get("/api/adm/activity").json() == []
+
     # Raw ADM message must NEVER leak to members
     dj = db.one("SELECT * FROM dub_jobs ORDER BY id DESC LIMIT 1")
     adm = admin.app.state.adm

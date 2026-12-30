@@ -20,7 +20,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 4        # 289 tests, about 40 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 4        # 290 tests, about 40 s, needs ffmpeg and ffprobe
 /usr/local/bin/heavy node tests/captions.cjs  # 3 playback scenarios including selecting existing subtitles, with Playwright, Chromium and ffmpeg
 /usr/local/bin/heavy node tests/ui.cjs   # 3 browser scenarios, needs Playwright and Chromium
 .venv/bin/ruff check kopyo tests
@@ -48,6 +48,7 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - Scrape the TMDB website (it answers 403). Metadata comes from Cinemeta, and from Radarr and Sonarr when it has none (`Meta.spare`).
 
 ## Gotchas
+- ADM activity toasts use /api/adm/activity. Keep agent text out of them and preserve member ownership checks for requests and dubs.
 - `/api/home` holds only the rows, `/api/library` every title (without descriptions). A new genre row is a line in `shelves.SHELVES`.
 - An `IntersectionObserver` reports changes only: after adding cards, observe again, or a wall stops loading for fast scrollers.
 - Home's rows use `content-visibility`: full page screenshots can show gaps that no visitor sees.

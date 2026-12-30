@@ -110,7 +110,30 @@ function gate(heading, text, fields, label, submit, extra) {
 }
 const NAME = { autocomplete: 'username', autocapitalize: 'none', maxlength: 64, required: true };
 
+// Keep one watcher across routes, including playback. User actions get priority over background notices.
+let notices = null, polling = false;
+async function activity() {
+  if (!me.user || document.hidden || polling) return;
+  const viewer = me.user;
+  polling = true;
+  try {
+    const jobs = await get('/api/adm/activity');
+    if (viewer !== me.user || document.hidden) return;
+    if (!notices) notices = new Map(jobs.filter(j => j.finished).map(j => [j.id, j.text]));
+    for (const id of notices.keys()) if (!jobs.some(j => j.id === id)) notices.delete(id);
+    const job = jobs.find(j => notices.get(j.id) !== j.text);
+    if (job && !document.querySelector('#toast.on')) {
+      notices.set(job.id, job.text);
+      toast(job.text);
+    }
+  } catch { /* transient failure or older server */ }
+  finally { polling = false; }
+}
+setInterval(activity, 6000);
+document.addEventListener('visibilitychange', activity);
+
 function resetSession() {
+  notices = null;
   shown?.stop(); shown = null; drawing++;
   visits.clear(); preferences = {}; last = ''; forgetPlaces();
   document.querySelectorAll('dialog').forEach(d => d.close());
@@ -128,7 +151,7 @@ export async function session() {
   }
   if (!s.user || me.user?.id !== s.user.id) resetSession();
   me.csrf = s.csrf || ''; me.user = s.user || null; me.version = s.version || '';
-  if (me.user) return draw();
+  if (me.user) { activity(); return draw(); }
   if (s.setup_needed) {
     if (s.setup_problem) return gate('Almost there', s.setup_problem, null, 'Try again', async () => {});
     return gate('Create the admin account', "You're the first one here, so this account runs the server. You can add everyone else later.",

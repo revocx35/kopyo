@@ -354,7 +354,7 @@ class McpServer:
             raise ToolError("the request has ended")
         db.imported(uid, rid, lib.id, rel, size)
         self.st.pool.submit(src.unlink, True)
-        db.update(rid, stage="importing", message=f"imported {rel}")
+        db.update(rid, progress=None, stage="importing", message=f"imported {rel}")
         db.event(rid, "import", f"{lib.name}: {rel} ({human(size)})")
         return {"imported": rel, "library": lib.name, "size": size}
 
@@ -380,7 +380,7 @@ class McpServer:
         if free < max(src.stat().st_size * 2, 512 * 1024 * 1024):
             raise ToolError("not enough free staging space to render the synced dub")
 
-        db.update(rid, stage="verifying", message=f"auto-syncing {lang_name} dub")
+        db.update(rid, progress=None, stage="verifying", message=f"auto-syncing {lang_name} dub")
         synced = src.with_suffix(".synced.mka")
         try:
             try:
@@ -436,7 +436,7 @@ class McpServer:
         db.imported(uid, rid, lib.id, rel, size)
         self.st.pool.submit(src.unlink, True)
         summary = f"synced {rel} ({plan.mode}, offset {plan.offset:+.3f}s, ratio {plan.ratio:.5f}, conf {plan.confidence:.2f})"
-        db.update(rid, stage="importing", message=summary)
+        db.update(rid, progress=None, stage="importing", message=summary)
         db.event(rid, "import", f"{lib.name}: {summary}")
         return {"imported": rel, "library": lib.name, "size": size, "media_id": mid, "lang": lang_code,
                 "sync": {"offset_s": plan.offset, "ratio": plan.ratio, "confidence": plan.confidence,

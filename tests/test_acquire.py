@@ -328,6 +328,7 @@ def test_without_radarr_adm_does_it_all(rig, admin, member, clip):
     rig.turn()
     rig.work()
     assert "The Long Test (2014)/" in rig.tele.created[0]["prompt"]
+    assert member.get("/api/adm/activity").json() == admin.get("/api/adm/activity").json() != []
     rig.bring(clip, "The Long Test (2014)/x.mkv")
     rig.mcp("complete_request", summary="ok")
     rig.turn()
@@ -985,3 +986,20 @@ def test_huge_answer_from_telerouter(rig, admin, world):
     world.hosts["tele.lan"] = lambda q: httpx.Response(200, content=b"[" + b"1," * 3_000_000)
     r = admin.post("/api/admin/adm/test").json()
     assert not r["ok"] and "too large" in r["message"]
+
+
+def test_adm_activity(rig, admin, member):
+    r = rig.ask()
+    rig.turn()
+    admin.post(f"/api/admin/requests/{r['id']}/adm")
+    rig.work()
+    rig.mcp("report_progress", stage="downloading", percent=43, message="private agent details")
+    path = "/api/adm/activity"
+    assert member.get(path).json() == []
+    assert admin.get(path).json() == [{"id": rig.get(r["id"])["jobs"][0], "finished": False,
+                                      "text": "ADM · Downloading 40% · The Long Test"}]
+    up = rig.mcp("start_upload", filename="private.mkv", size_bytes=1000)
+    rig.acq.adm.db.set_upload(up["upload_id"], received=543)
+    assert admin.get(path).json()[0]["text"] == "ADM · Uploading 50% · The Long Test"
+    rig.mcp("fail_request", reason="private reason")
+    assert admin.get(path).json()[0]["finished"]

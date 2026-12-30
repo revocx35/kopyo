@@ -16,6 +16,7 @@ async function check(browser, width, tv) {
     const url = new URL(route.request().url());
     const json = data => route.fulfill({ json: data });
     switch (url.pathname) {
+      case '/api/adm/activity': return json([{ id: 'old', text: 'Old', finished: true }, { id: 'job', text: 'ADM · Searching · Film' }]);
       case '/api/session': return json({ user: { id: 1, username: 'Alex', role: 'member' } });
       case '/api/discover': return json({ titles: titles('Popular'), next: null, genres: ['Comedy'] });
       case '/api/search': return json({ titles: titles(url.searchParams.get('q')) });
@@ -37,6 +38,8 @@ async function check(browser, width, tv) {
     }
   });
   await page.goto('https://kopyo.test/#/discover/search');
+  await page.locator('#toast.on').waitFor();
+  assert.equal(await page.locator('#toast').textContent(), 'ADM · Searching · Film');
   const box = page.locator('.search input');
   const search = async q => {
     if (tv) {

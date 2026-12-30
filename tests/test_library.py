@@ -197,6 +197,12 @@ def test_malformed_catalogue(library, media, admin, world, app):
 def test_session_limits_apply_at_once(admin, ctx):
     assert admin.put("/api/admin/settings/security", json={"session_idle_days": 1, "session_absolute_days": 2}).status_code == 200
     assert (ctx.sessions.idle_s, ctx.sessions.absolute_s) == (86400, 2 * 86400)
+    ctx.db.x("UPDATE sessions SET last_seen=last_seen-120")
+    before = ctx.db.one("SELECT last_seen FROM sessions")
+    assert admin.get("/api/adm/activity").status_code == 200
+    assert ctx.db.one("SELECT last_seen FROM sessions") == before
+    assert admin.get("/api/requests").status_code == 200
+    assert ctx.db.one("SELECT last_seen FROM sessions") != before
 
 
 def test_late_progress_does_not_undo_newer(library, media, admin, member):

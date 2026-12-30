@@ -208,7 +208,7 @@ class SessionStore:
                   "ORDER BY last_seen DESC LIMIT ?)", (user_id, user_id, self.MAX_PER_USER))
         return sid, csrf
 
-    def get(self, sid: str | None) -> Session | None:
+    def get(self, sid: str | None, *, touch: bool = True) -> Session | None:
         if not sid or len(sid) > 100:
             return None
         h = token_hash(sid)
@@ -221,7 +221,7 @@ class SessionStore:
         if not user or now - row["last_seen"] > self.idle_s or now - row["created"] > ttl:
             self.db.x("DELETE FROM sessions WHERE id_hash=?", (h,))
             return None
-        if now - row["last_seen"] > 60:
+        if touch and now - row["last_seen"] > 60:
             self.db.x("UPDATE sessions SET last_seen=? WHERE id_hash=?", (now, h))
         return Session(h, user, row["csrf"], bool(row["pending_totp"]))
 

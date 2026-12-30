@@ -27,6 +27,7 @@ from .adm.config import MODEL_RE, RUNNER_MAX
 from .adm.library import LibraryError, clean_rel
 from .adm.store import ACTIVE as JOB_ACTIVE
 from .arr import Arr, Qbittorrent, Status
+from .config import LANGS
 from .ctx import Ctx
 from .db import loads
 from .library import Library
@@ -595,6 +596,48 @@ def register(app: FastAPI, ctx: Ctx, acq: Acquire) -> None:
         mixed = [c for i in range(max(map(len, lists))) for x in lists for c in x[i:i + 1]]
         await meta.native.display(mixed[:60], timeout=4)
         return {"titles": badges(mixed[:60])}
+
+    @app.get("/api/adm/activity")
+    async def activity(request: Request):
+        # Keep brief jobs visible between polls. Never put agent messages, paths or logs in a toast.
+        cutoff = time.time() - 60
+        jobs = acq.adm.db.q(
+            "SELECT id,title,state,stage,progress,finished,updated FROM requests WHERE finished IS NULL OR finished>? "
+            "ORDER BY finished IS NULL, updated DESC", (cutoff,))
+        if not jobs:
+            return []
+        user = request.state.user
+        scope = (int(user["role"] == "admin"), user["id"], cutoff)
+        uploads = {r["request_id"]: r for r in acq.adm.db.q(
+            "SELECT request_id, received, size, updated FROM uploads WHERE state='open' ORDER BY updated")}
+        owned = set()
+        if user["role"] != "admin":
+            for row in db.q("SELECT data FROM requests WHERE hidden=0 AND user_id=? AND (finished IS NULL OR finished>?)",
+                            scope[1:]):
+                owned.update(loads(row["data"], {}).get("adm_jobs", []))
+        dubs = {r["adm_id"]: r["lang"] for r in db.q(
+            "SELECT adm_id,lang FROM dub_jobs WHERE (? OR user_id=?) AND (finished IS NULL OR finished>?)", scope)}
+        result = []
+        for job in jobs:
+            jid = job["id"]
+            if not scope[0] and jid not in owned and jid not in dubs:
+                continue
+            stage = job["stage"] if job["state"] == "working" else job["state"]
+            upload = uploads.get(jid)
+            progress = job["progress"] if job["state"] == "working" else None
+            if upload and not job["finished"] and upload["updated"] >= job["updated"]:
+                stage = "uploading"
+                progress = 100 * upload["received"] / upload["size"]
+            label = {"queued": "Queued", "starting": "Starting", "searching": "Searching", "downloading": "Downloading",
+                     "verifying": "Checking", "uploading": "Uploading", "importing": "Importing",
+                     "done": "Finished", "failed": "Failed", "cancelled": "Cancelled"}.get(stage, "Working")
+            if progress is not None:
+                label += f" {int(progress // 10) * 10}%"
+            title = job["title"][:65]
+            if jid in dubs:
+                title = f"{LANGS.get(dubs[jid], dubs[jid])} dub for {title}"
+            result.append({"id": jid, "text": f"ADM · {label} · {title}", "finished": job["finished"] is not None})
+        return result
 
     @app.get("/api/requests")
     async def mine(request: Request, all: bool = False):

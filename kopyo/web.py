@@ -49,7 +49,7 @@ class Guard:
                 return JSONResponse({"detail": "Request too large."}, 413)
         if path in PUBLIC or path.startswith("/static/"):
             return None
-        s = self.ctx.sessions.get(request.cookies.get(security.COOKIE))
+        s = self.ctx.sessions.get(request.cookies.get(security.COOKIE), touch=path != "/api/adm/activity")
         if not s or s.pending_totp:
             return JSONResponse({"detail": "Sign in first."}, 401)
         if change and not hmac.compare_digest(request.headers.get("x-csrf-token", "").encode(), s.csrf.encode()):
