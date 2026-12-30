@@ -14,7 +14,7 @@ const TABS = [['home', 'Home', 'home'], ['movies', 'Movies', 'film'], ['shows', 
 // The name and the account on top; the tabs are beside them on wide screens and at the bottom of phones.
 function topbar(at) {
   const u = me.user, find = () => { if (location.hash === '#/discover/search') document.querySelector('.search input')?.focus(); };
-  return [h('header.top', h('a.brand', { href: '#/home', 'aria-label': 'Kopyo home' }, 'kopyo'), h('.side', h('a.round', { href: '#/discover/search', 'aria-label': 'Search', title: 'Search', onclick: find }, ico('search')),
+  return [h('header.top', h('a.brand', { href: '#/home', 'aria-label': 'Kopyo home' }, 'kopyo'), banner, h('.side', h('a.round', { href: '#/discover/search', 'aria-label': 'Search', title: 'Search', onclick: find }, ico('search')),
     h('a.me', { href: '#/account', title: 'Your account', 'aria-label': `Your account, ${u.username}`, 'aria-current': at === 'account' && 'page' }, h('i.av', u.username[0]), h('span', u.username)))),
   h('nav.tabs', { 'aria-label': 'Main' }, TABS.filter(([k]) => k !== 'admin' || u.role === 'admin' && !TV).map(([k, t, i]) => h('a', { href: '#/' + k, 'aria-current': k === at && 'page', onclick: () => { if (location.hash === '#/' + k) scrollTo({ top: 0, behavior: 'smooth' }); } }, ico(i), h('span', t))))];
 }
@@ -63,7 +63,11 @@ async function draw() {
   if (go !== 'play') last = location.hash || '#/home';
   document.title = 'Kopyo';
   const at = go === 'agents' ? 'admin' : go;
-  const put = (...els) => { document.body.dataset.view = go; fill(app, go !== 'play' && topbar(at), els); };
+  const put = (...els) => {
+    document.body.dataset.view = go;
+    fill(app, go !== 'play' && topbar(at), els);
+    if (go === 'play') app.querySelector('.player header div')?.append(banner);
+  };
   const slow = setTimeout(() => { if (mine === drawing) { put(waiting(go)); scrollTo(0, 0); } }, 160);        // quick answers need no grey shapes
   let el;
   try { el = await SCREENS[go](view, decodeURIComponent(arg)); } catch (e) {
@@ -110,9 +114,8 @@ function gate(heading, text, fields, label, submit, extra) {
 }
 const NAME = { autocomplete: 'username', autocapitalize: 'none', maxlength: 64, required: true };
 
-// Outside the route and the temporary toast so navigation and other notices leave ADM visible.
+// Carry the same status line between the navigation and playback headers.
 const banner = h('div.adm-status', { role: 'status' });
-app.before(banner);
 let finished = null, currentJob = '', polling = false;
 function showActivity(jobs) {
   const outcomes = jobs.filter(j => j.finished);
@@ -130,6 +133,7 @@ function showActivity(jobs) {
     text = active[i].text + (active.length > 1 ? `  (${i + 1}/${active.length})` : '');
   }
   if (banner.textContent !== text) banner.textContent = text;
+  app.classList.toggle('show-activity', !!text);
 }
 async function activity() {
   if (!me.user || document.hidden || polling) return;
@@ -145,7 +149,7 @@ setInterval(activity, 6000);
 document.addEventListener('visibilitychange', activity);
 
 function resetSession() {
-  finished = null; currentJob = ''; banner.textContent = '';
+  finished = null; currentJob = ''; banner.textContent = ''; app.classList.remove('show-activity');
   shown?.stop(); shown = null; drawing++;
   visits.clear(); preferences = {}; last = ''; forgetPlaces();
   document.querySelectorAll('dialog').forEach(d => d.close());

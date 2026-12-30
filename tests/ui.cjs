@@ -9,7 +9,7 @@ async function check(browser, width, tv) {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   let proxy = false, starts = 0, caps;
-  let activity = 'ADM · Searching for Turkish dub · Film';
+  let activity = 'ADM · Searching for Turkish dub · The Further Mis-Adventures of Cliff Booth';
   const titles = q => Array.from({ length: 60 }, (_, i) => ({
     key: 'l' + i, title: q + ' ' + i, kind: 'movie', shelves: [],
   }));
@@ -43,7 +43,13 @@ async function check(browser, width, tv) {
   await banner.waitFor();
   assert.equal(await banner.textContent(), activity);
   const bounds = await banner.boundingBox();
-  assert(bounds.y >= (await page.locator('.top').boundingBox()).height - 1 && bounds.x >= 0 && bounds.x + bounds.width <= width);
+  const header = await page.locator('.top').boundingBox();
+  assert(bounds.y + bounds.height <= header.y + header.height + 1 && bounds.x >= 0 && bounds.x + bounds.width <= width);
+  assert(bounds.height <= (tv ? 30 : 18));
+  for (const control of ['.brand', '.tabs', '.side']) {
+    const b = await page.locator(control).boundingBox();
+    assert(b.y + b.height <= bounds.y + 1 || b.y >= bounds.y + bounds.height, control);
+  }
   await page.waitForTimeout(3600);
   assert(await banner.isVisible());
   activity = 'ADM · Downloading Turkish dub 40% · Film';

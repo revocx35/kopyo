@@ -48,7 +48,7 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - Scrape the TMDB website (it answers 403). Metadata comes from Cinemeta, and from Radarr and Sonarr when it has none (`Meta.spare`).
 
 ## Gotchas
-- The persistent ADM banner uses /api/adm/activity. Keep agent text out of them and preserve member ownership checks for requests and dubs. Use dub_status for both toasts and Sound menu notes.
+- The single-line ADM status belongs inside the navigation and player headers and uses /api/adm/activity. Keep agent text out of them and preserve member ownership checks for requests and dubs. Use dub_status for both toasts and Sound menu notes.
 - `/api/home` holds only the rows, `/api/library` every title (without descriptions). A new genre row is a line in `shelves.SHELVES`.
 - An `IntersectionObserver` reports changes only: after adding cards, observe again, or a wall stops loading for fast scrollers.
 - Home's rows use `content-visibility`: full page screenshots can show gaps that no visitor sees.
