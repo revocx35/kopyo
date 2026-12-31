@@ -410,6 +410,26 @@ class McpServer:
         async def fail_request(job, reason: str):
             if self.st.jobs.importing_dub(job["id"]):
                 raise ToolError("a dub is still importing, wait for import_dub before failing the request")
+            rt = db.runtime(job["id"])
+            dub = rt.get("dub")
+            if dub and dub.get("targets"):
+                imported = set(dub.get("imported_targets") or [])
+                rejected = dub.get("rejected") or {}
+                checked = set(dub.get("fallback_checked") or [])
+                missing = [t["media_id"] for t in dub["targets"] if t["media_id"] not in imported]
+                if not missing:
+                    raise ToolError("every dub target is already imported: call complete_request instead of fail_request")
+                untried = [mid for mid in missing if len(rejected.get(str(mid), [])) < 2 and mid not in checked]
+                if untried:
+                    dub["fallback_checked"] = sorted(checked | set(untried))
+                    db.set_runtime(job["id"], rt)
+                    ids = ", ".join(map(str, untried[:20]))
+                    db.event(job["id"], "system", f"Refused early failure; requiring another independent source for media IDs: {ids}")
+                    raise ToolError(
+                        f"Before failing, search for and try another independent source (not another server or variant of "
+                        f"the failed source) for missing media IDs: {ids}. Keep existing imports intact and report "
+                        f"stage='searching' while looking. Call fail_request again only if another independent source is also unavailable."
+                    )
             await self.st.jobs.finish(job["id"], "failed", error=str(reason)[:2000], by_agent=True)
             return {"ok": True}
 

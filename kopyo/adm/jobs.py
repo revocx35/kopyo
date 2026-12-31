@@ -80,7 +80,8 @@ How to work:
    the previous one ends. Start the first listed episode as soon as a source is found, never wait for other links.
    Keep at least three downloads moving when available. For segmented sources fetch independent segments
    concurrently with a small pool, check completeness and preserve order. Never serialize the season on sync.
-   After a rejection continue other episodes first. Try at most two distinct sources per episode, never variants.
+   After a rejection or invalid/incomplete source, continue other episodes first, then search for another
+   independent source for the missing episode(s). Try at most two distinct sources per episode, never variants or mirrors of a broken source.
 3. Search independent sources concurrently (up to three). Prefer verified standalone {lang_name} audio,
    then a matching dub with the smallest download that preserves audio quality. Do not download redundant copies.
    Start the first listed episode first, then following episodes in order. Give each its own completion signal.
@@ -108,8 +109,9 @@ How to work:
 6. For each target file: call start_upload(filename, size_bytes), run the curl command it returns, then call import_dub(upload_id, media_id). Kopyo will automatically sync the dub to the existing video and save it next to the video as a .mka sidecar.
 7. If import_dub says auto-sync failed (wrong release/cut/episode), find another source and try again. If it says Kopyo was too slow, keep this dub and call it again later.
    If import_dub returns importing, check again with the same arguments in a minute. Keep uploading other ready episodes.
-8. Call complete_request only after every target is imported. If any are unavailable, finish all other targets first,
-   then call fail_request listing the missing targets and reasons. Delete local downloads when done.
+8. Call complete_request only after every target is imported. If a source is invalid or missing episodes, finish all
+   other targets first and try another independent source for the missing targets before calling fail_request with the
+   missing targets and reasons. Delete local downloads when done.
 Don't phone, message or announce anything about this job: ADM reports it to the owner."""
 
 

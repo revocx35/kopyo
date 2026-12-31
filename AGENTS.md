@@ -21,7 +21,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 4        # 310 tests, about 40 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 4        # 311 tests, about 40 s, needs ffmpeg and ffprobe
 /usr/local/bin/heavy node tests/captions.cjs  # 3 playback scenarios including selecting existing subtitles, with Playwright, Chromium and ffmpeg
 /usr/local/bin/heavy node tests/ui.cjs   # 3 browser scenarios, needs Playwright and Chromium
 .venv/bin/ruff check kopyo tests
@@ -50,7 +50,7 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 
 ## Gotchas
 - The ADM status belongs in the sidebar on wide screens and TV, and on one line in phone and player headers and uses /api/adm/activity. Keep agent text out of them and preserve member ownership checks for requests and dubs. Use dub_status for both toasts and Sound menu notes, and `store.percent()` for the number: it hides a download percentage the agent has not renewed for five minutes.
-- Multi-episode dub jobs require worker uploads. Use unmodified source audio, never remix library audio. Keep the two-rejection limit per episode, leaving retryable errors out of the count. Keep imported_targets across turns and require every target for complete_request. Partial failures leave synced tracks available.
+- Multi-episode dub jobs require worker uploads. Use unmodified source audio, never remix library audio. Keep the two-rejection limit per episode, leaving retryable errors out of the count. Keep imported_targets across turns and require every target for complete_request. Refuse the first fail_request for missing targets with fewer than two rejections (`fallback_checked`) so the agent searches another independent source before giving up. Partial failures leave synced tracks available.
 - The agent maps downloads and per-file completion markers in downloads.json. Keep adm/dubworker.py standalone. Never use file size as proof of completion. The adw_ credential can upload and import for its active job only. Preserve the heartbeat, import and SSH output checks before retrying a silent job.
 - Simple shifts can use seven matching samples. SyncQueue limits heavy jobs to two, admitting only one during playback. Key cached reference envelopes by media version and track. A full sync reads the whole video over the network (20 GB takes about 4 minutes at 1 Gbit/s). `dubsync` stops on a stall, not on a short total time, and `SyncSlow` must never tell the agent to look for another copy.
 - `/api/home` holds only the rows, `/api/library` every title (without descriptions). A new genre row is a line in `shelves.SHELVES`.

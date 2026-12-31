@@ -414,7 +414,11 @@ def test_worker_protects_pending_dub_and_releases_idle_agent(admin):
     assert _mcp(admin, tok, "tools/call", failure)["result"]["isError"]
     assert db.request(rid)["state"] == "working"
     del adm.mcp.running_dubs[rid, 1]
+    early = _mcp(admin, tok, "tools/call", failure)["result"]
+    assert early["isError"] and "another independent source" in early["content"][0]["text"]
+    assert db.request(rid)["state"] == "working"
     assert not _mcp(admin, tok, "tools/call", failure)["result"]["isError"]
+    assert db.request(rid)["state"] == "failed"
 
 
 def test_worker_mappings_are_retryable_and_keep_paths_local(tmp_path, monkeypatch):
@@ -476,3 +480,39 @@ def test_two_bad_dubs_leave_other_episodes_available(admin, library, media, monk
         assert _mcp(admin, worker, "tools/call", call)["result"]["isError"]
     assert seen == [1, 1, 2]
     db.update(rid, state="cancelled")
+
+
+def test_dub_fail_request_requires_independent_fallback_source(admin):
+    adm = admin.app.state.adm
+    db = adm.db
+
+    # 1) Partial show with 1 missing episode and 0 rejections: first fail_request refused, second allowed
+    rid = db.new_request("shows", "Test Show", "", "", "", "tv")["id"]
+    tok = security.new_token("adj_")
+    db.update(rid, state="working", token_hash=security.token_hash(tok))
+    db.set_runtime(rid, {"dub": {"targets": [{"media_id": 1}, {"media_id": 2}], "imported_targets": [1]}})
+    call = {"name": "fail_request", "arguments": {"reason": "source missing ep 2"}}
+    first = _mcp(admin, tok, "tools/call", call)["result"]
+    assert first["isError"] and "media IDs: 2" in first["content"][0]["text"]
+    assert db.request(rid)["state"] == "working"
+    assert db.runtime(rid)["dub"]["fallback_checked"] == [2]
+    second = _mcp(admin, tok, "tools/call", call)["result"]
+    assert not second["isError"] and db.request(rid)["state"] == "failed"
+
+    # 2) Episode already has 2 rejections: fail_request succeeds immediately
+    rid2 = db.new_request("shows", "Test Show 2", "", "", "", "tv")["id"]
+    tok2 = security.new_token("adj_")
+    db.update(rid2, state="working", token_hash=security.token_hash(tok2))
+    db.set_runtime(rid2, {"dub": {"targets": [{"media_id": 1}], "imported_targets": [], "rejected": {"1": ["u1", "u2"]}}})
+    res2 = _mcp(admin, tok2, "tools/call", call)["result"]
+    assert not res2["isError"] and db.request(rid2)["state"] == "failed"
+
+    # 3) All targets already imported: fail_request directs agent to complete_request
+    rid3 = db.new_request("shows", "Test Show 3", "", "", "", "tv")["id"]
+    tok3 = security.new_token("adj_")
+    db.update(rid3, state="working", token_hash=security.token_hash(tok3))
+    db.set_runtime(rid3, {"dub": {"targets": [{"media_id": 1}], "imported_targets": [1]}})
+    res3 = _mcp(admin, tok3, "tools/call", call)["result"]
+    assert res3["isError"] and "complete_request" in res3["content"][0]["text"]
+    assert db.request(rid3)["state"] == "working"
+    db.update(rid3, state="cancelled")
