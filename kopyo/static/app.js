@@ -1,5 +1,6 @@
 // Start, sign-in, and which screen is shown. Screens return {el, stop?}; `view` gives them timers that end with them.
 import { TV, act, button, dimRoom, enter, field, fill, get, h, ico, me, plainRoom, post, toast, values } from './ui.js';
+import { navigation, banner, setActivityText } from './navigation.js';
 import { ghosts, forgetPlaces } from './cards.js';
 import { home } from './home.js';
 import { browse, discover } from './browse.js';
@@ -9,15 +10,6 @@ import { account, admin, agents } from './admin.js';
 
 const app = document.getElementById('app');
 let shown = null, last = '', drawing = 0;
-
-const TABS = [['home', 'Home', 'home'], ['movies', 'Movies', 'film'], ['shows', 'Shows', 'tv'], ['discover', 'Discover', 'compass'], ['admin', 'Admin', 'gear']];
-// The name and the account on top; the tabs are beside them on wide screens and at the bottom of phones.
-function topbar(at) {
-  const u = me.user, find = () => { if (location.hash === '#/discover/search') document.querySelector('.search input')?.focus(); };
-  return [h('header.top', h('a.brand', { href: '#/home', 'aria-label': 'Kopyo home' }, 'kopyo'), banner, h('.side', h('a.round', { href: '#/discover/search', 'aria-label': 'Search', title: 'Search', onclick: find }, ico('search')),
-    h('a.me', { href: '#/account', title: 'Your account', 'aria-label': `Your account, ${u.username}`, 'aria-current': at === 'account' && 'page' }, h('i.av', u.username[0]), h('span', u.username)))),
-  h('nav.tabs', { 'aria-label': 'Main' }, TABS.filter(([k]) => k !== 'admin' || u.role === 'admin' && !TV).map(([k, t, i]) => h('a', { href: '#/' + k, 'aria-current': k === at && 'page', onclick: () => { if (location.hash === '#/' + k) scrollTo({ top: 0, behavior: 'smooth' }); } }, ico(i), h('span', t))))];
-}
 
 const SCREENS = {
   home: v => home(v), discover: (v, x) => discover(v, x), movies: (v, x) => browse(v, 'movies', x), shows: (v, x) => browse(v, 'shows', x), library: (v, x) => browse(v, 'library', x), title: (v, k) => title(v, k),
@@ -65,7 +57,7 @@ async function draw() {
   const at = go === 'agents' ? 'admin' : go;
   const put = (...els) => {
     document.body.dataset.view = go;
-    fill(app, go !== 'play' && topbar(at), els);
+    fill(app, go !== 'play' && navigation(at), els);
     if (go === 'play') app.querySelector('.player header div')?.append(banner);
   };
   const slow = setTimeout(() => { if (mine === drawing) { put(waiting(go)); scrollTo(0, 0); } }, 160);        // quick answers need no grey shapes
@@ -75,7 +67,7 @@ async function draw() {
     clearTimeout(slow);
     enter(null);
     document.body.dataset.view = 'oops';
-    fill(app, topbar(at), h('main.page', h('.empty.tall', h('h1', e.code === 404 ? 'That is not here' : 'This did not load'), h('p', e.message),
+    fill(app, navigation(at), h('main.page', h('.empty.tall', h('h1', e.code === 404 ? 'That is not here' : 'This did not load'), h('p', e.message),
       h('.acts', button('Try again', draw, 'pri'), h('a.btn', { href: '#/home' }, 'Home')))));
     return;
   } finally { clearTimeout(slow); }
@@ -115,7 +107,6 @@ function gate(heading, text, fields, label, submit, extra) {
 const NAME = { autocomplete: 'username', autocapitalize: 'none', maxlength: 64, required: true };
 
 // Carry the same status line between the navigation and playback headers.
-const banner = h('div.adm-status', { role: 'status' });
 let finished = null, currentJob = '', polling = false;
 function showActivity(jobs) {
   const outcomes = jobs.filter(j => j.finished);
@@ -132,7 +123,7 @@ function showActivity(jobs) {
     currentJob = active[i].id;
     text = active[i].text + (active.length > 1 ? `  (${i + 1}/${active.length})` : '');
   }
-  if (banner.textContent !== text) banner.textContent = text;
+  setActivityText(text);
   app.classList.toggle('show-activity', !!text);
 }
 async function activity() {
@@ -149,7 +140,7 @@ setInterval(activity, 6000);
 document.addEventListener('visibilitychange', activity);
 
 function resetSession() {
-  finished = null; currentJob = ''; banner.textContent = ''; app.classList.remove('show-activity');
+  finished = null; currentJob = ''; setActivityText(''); app.classList.remove('show-activity');
   shown?.stop(); shown = null; drawing++;
   visits.clear(); preferences = {}; last = ''; forgetPlaces();
   document.querySelectorAll('dialog').forEach(d => d.close());

@@ -58,6 +58,7 @@ function focus(el, slow) {
 // -- keeping the focus in view -----------------------------------------------------------------------------------------
 const glide = (el, by, slow) => el.scrollTo({ ...by, behavior: slow ? 'auto' : 'smooth' });
 function reveal(el, held) {
+  if (el.closest('.top')) { el.scrollIntoView({ block: 'nearest' }); return; }
   if (player() && !el.closest('dialog')) { if (el.closest('.menu')) el.scrollIntoView({ block: 'nearest' }); return; }
   const strip = el.closest('.strip'), shelf = el.closest('.shelf'), b = el.getBoundingClientRect();
   if (strip) { const c = (el.closest('.tile') || el).getBoundingClientRect(); glide(strip, { left: Math.max(0, strip.scrollLeft + c.left - strip.getBoundingClientRect().left - parseFloat(getComputedStyle(strip).paddingLeft)) }, held); }
@@ -71,18 +72,32 @@ function reveal(el, held) {
 }
 
 // -- arrows --------------------------------------------------------------------------------------------------------------
+// Enter the sidebar from the first item in a row. Right returns to that item, even far down Home.
+let returnTo = null;
+function sidebar(from) {
+  returnTo = from;
+  return focus(app.querySelector('.top [aria-current]') || app.querySelector('.tabs a'));
+}
 function move(way, held) {
   const from = current();
   if (!from) return focus(last && find(last) || first() || all()[0]);
   const strip = from.closest('.strip'), side = way === 'left' || way === 'right';
+  const rail = from.closest('.top');
+  if (rail) {
+    if (way === 'right') return focus(usable(returnTo) ? returnTo : first() || all(app.querySelector('main'))[0]);
+    if (way === 'left') return false;
+    const links = all(rail);
+    return focus(links[links.indexOf(from) + (way === 'down' ? 1 : -1)], held);
+  }
   if (strip && side) {
     const cards = cardsOf(strip), to = cards[cards.indexOf(from) + (way === 'right' ? 1 : -1)];
+    if (!to && way === 'left') return sidebar(from);
     return focus(to || way === 'right' && strip.closest('.shelf').querySelector('.all'), held);
   }
   if (way === 'left' && from.matches('.all')) return focus(cardsOf(from.closest('.shelf').querySelector('.strip')).pop());
   const f = from.getBoundingClientRect(), list = [];
   for (const el of all()) {
-    if (el === from || el.matches('.all') && !side) continue;
+    if (el === from || el.closest('.top') || el.matches('.all') && !side) continue;
     const r = el.getBoundingClientRect();
     if (el.closest('.strip') && (r.left < -4 || r.right > innerWidth + 4)) continue;
     const cross = side ? Math.max(0, r.top - f.bottom, f.top - r.bottom) : Math.max(0, r.left - f.right, f.left - r.right);
@@ -97,6 +112,7 @@ function move(way, held) {
   list.sort((a, b) => a[0] - b[0]);
   let to = list[0]?.[1];
   if (!to) {                                    // nothing to choose there, but perhaps something to read
+    if (way === 'left' && scope() === document.body) return sidebar(from);
     if (!side && scope() === document.body) glide(window, { top: scrollY + innerHeight * (way === 'down' ? 0.5 : -0.5) });
     return false;
   }
