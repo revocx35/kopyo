@@ -155,7 +155,7 @@ class McpServer:
                                "allowed_file_types": sorted(library.ALLOWED[lib.kind])},
                    "owner_guidance": self.st.store.config.agent.guidance,
                    "uploads": ("start_upload(filename, size_bytes) per audio file gives a curl command; "
-                               "then import_dub(upload_id, media_id) to auto-sync and place it next to the video"
+                               "then import_dub(upload_id, media_id) immediately for each ready file, without waiting for other downloads"
                                if dub else
                                "start_upload(filename, size_bytes) per file gives a curl command with a one-time "
                                "token for that file; then import_media(upload_id, path)"),
@@ -177,6 +177,9 @@ class McpServer:
             db.update(job["id"], stage=stage, message=msg, progress=percent,
                       state="working" if job["state"] == "starting" else job["state"])
             db.event(job["id"], "progress", f"{stage}: {msg}" + (f" ({percent:.0f}%)" if percent is not None else ""))
+            if job["kind"] == "shows" and db.runtime(job["id"]).get("dub"):
+                return {"ok": True, "note": "Check individual downloads now. Upload and import each ready episode "
+                        "immediately while the others download. All targets must be imported before complete_request."}
             return {"ok": True}
 
         @tool("list_library", "Folders and files in the target library (relative paths). Start at the top, then "
@@ -305,12 +308,18 @@ class McpServer:
               _obj({"summary": {**S, "description": "what you imported, the quality and where it came from"}},
                    ["summary"]))
         async def complete_request(job, summary: str):
-            if any(not t.done() and (db.upload(uid) or {}).get("request_id") == job["id"] for uid, t in self.imports.items()):
-                raise ToolError("a file is still being copied into the library: call import_media again until it says imported")
             dub = db.runtime(job["id"]).get("dub")
+            if any(not t.done() and (db.upload(uid) or {}).get("request_id") == job["id"] for uid, t in self.imports.items()):
+                tool = "import_dub" if dub else "import_media"
+                raise ToolError(f"a file is still being copied into the library: call {tool} again until it says imported")
             if dub:
-                if not dub.get("imported_targets"):
-                    raise ToolError("no dub audio was synced and imported yet: call import_dub first (or fail_request)")
+                imported = set(dub.get("imported_targets") or [])
+                missing = [t["media_id"] for t in dub["targets"] if t["media_id"] not in imported]
+                if missing:
+                    ids = ", ".join(map(str, missing[:20]))
+                    raise ToolError(f"{len(missing)} dub targets still missing (media IDs: {ids}). "
+                                    "Call import_dub for each remaining target. Check get_request for the full list. "
+                                    "If some are unavailable, finish the others then use fail_request with the reasons.")
             elif not any(library.PurePosixPath(i["path"]).suffix.lower() in library.VIDEO for i in db.imports(job["id"])):
                 raise ToolError("no video was imported yet: import_media first (or fail_request)")
             await self.st.jobs.finish(job["id"], "done", summary=str(summary)[:4000], by_agent=True)

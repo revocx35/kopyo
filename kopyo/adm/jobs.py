@@ -77,12 +77,17 @@ How to work:
    use stage="searching" before searching, stage="downloading" as soon as a transfer starts with its percent, and again with the
    real percent about every two minutes while it runs (never wait longer than that in one command),
    then "verifying" while checking audio and "uploading" when sending it. Report "searching" again if trying another source.
+   For shows, keep downloads running in the background and check individual files at least every minute.
+   As soon as any requested episode finishes, do steps 4 through 7 for it immediately. Never wait for the season,
+   pack or show to finish. Prioritize the first target when several are ready. Skip media IDs in dub.imported_targets.
 4. If you downloaded a full dubbed video, extract ONLY the {lang_name} audio stream locally so the upload is small and fast:
    ffmpeg -i <video> -map 0:a:<stream_index> -c copy <name>.mka
 5. Check the extracted audio (ffprobe): right language, right episode/movie, complete length, not a sample or commentary.
 6. For each target file: call start_upload(filename, size_bytes), run the curl command it returns, then call import_dub(upload_id, media_id). Kopyo will automatically sync the dub to the existing video and save it next to the video as a .mka sidecar.
 7. If import_dub says auto-sync failed (wrong release/cut/episode), find another source and try again. If it says Kopyo was too slow, keep this dub and call it again later.
-8. Finish with complete_request once imported, or fail_request if no usable dub can be found. Delete local downloads when done.
+   If import_dub returns importing, check again with the same arguments in a minute. Keep uploading other ready episodes.
+8. Call complete_request only after every target is imported. If any are unavailable, finish all other targets first,
+   then call fail_request listing the missing targets and reasons. Delete local downloads when done.
 Don't phone, message or announce anything about this job: ADM reports it to the owner."""
 
 

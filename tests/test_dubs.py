@@ -211,3 +211,48 @@ def test_dub_security_member_auth_sanitized_notes_and_import_media_blocked(admin
     adm.db.update(dj["adm_id"], state="failed", error="hermes rejected session/set_model. private details")
     toast = admin.get("/api/adm/activity").json()[0]["text"]
     assert "Agent rejected the selected model" in toast and "Turkish dub" in toast and "private" not in toast
+
+
+def test_show_dubs_available_individually_but_complete_together(admin, library, media, tmp_path):
+    wav, video, audio = tmp_path / "test.wav", tmp_path / "test.mkv", tmp_path / "dub.mka"
+    _write_wav(wav, _make_me_and_voice(25, 16000, seed=55, voice_seed=10), 16000)
+    _mux_video(wav, video, 25)
+    _encode_mka(wav, audio)
+    for ep in (1, 2):
+        media(f"tv/Test Show/Season 1/Test Show S01E0{ep}.mkv", src=video)
+    library.scan()
+    ctx = admin.app.state.ctx
+    cfg = ctx.store.config.adm
+    cfg.telerouter.url = "http://127.0.0.1:47800"
+    cfg.telerouter.token = "tr_test_token"
+    cfg.agent.adm_url = "https://127.0.0.1:8460"
+    ctx.store.save()
+    title = ctx.db.one("SELECT id, imdb FROM titles WHERE kind='show'")
+    key = title["imdb"] or f"l{title['id']}"
+    assert admin.post(f"/api/titles/{key}/dubs", json={"lang": "tr", "scope": "show"}).json()["queued"] == 2
+    rid = ctx.db.one("SELECT adm_id FROM dub_jobs")["adm_id"]
+    db = admin.app.state.adm.db
+    token = security.new_token("adj_")
+    db.update(rid, state="working", token_hash=security.token_hash(token))
+
+    def call(name, **args):
+        return _mcp(admin, token, "tools/call", {"name": name, "arguments": args})["result"]
+
+    first, second = [t["media_id"] for t in call("get_request")["structuredContent"]["dub"]["targets"]]
+    progress = call("report_progress", stage="downloading", message="in progress")["structuredContent"]
+    assert "each ready episode" in progress["note"]
+    for mid in (second, first):
+        upload = call("start_upload", filename=f"{mid}.mka", size_bytes=audio.stat().st_size)["structuredContent"]
+        bearer = upload["command"].split("Bearer ")[1].split("'")[0]
+        uid = upload["upload_id"]
+        assert admin.put(f"/upload/{uid}", headers={"Authorization": f"Bearer {bearer}"}, content=audio.read_bytes()).is_success
+        assert not call("import_dub", upload_id=uid, media_id=mid)["isError"]
+        tracks = admin.get(f"/api/media/{mid}/dubs").json()["audios"]
+        assert any(a["lang"] == "tr" for a in tracks)
+        result = call("complete_request", summary="done")
+        if mid == second:
+            assert result["isError"] and f"media IDs: {first})" in result["content"][0]["text"]
+            assert db.request(rid)["state"] == "working"
+        else:
+            assert not result["isError"]
+            assert db.request(rid)["state"] == "done"
