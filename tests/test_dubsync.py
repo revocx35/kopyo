@@ -297,3 +297,89 @@ def test_stalled_and_stopped_analysis(tmp_path: Path, monkeypatch):
             await asyncio.wait_for(dubsync._stream_envelope(str(fake), "x", 1, 6, False, on_seconds=stop), 10)
 
     asyncio.run(run_test())
+
+
+def test_sample_shift_demands_consistency(monkeypatch):
+    audio = {"index": 0, "channels": 2}
+    noise = np.random.default_rng(1).standard_normal(10 * dubsync.SR).astype(np.float32)
+    offsets = {}
+
+    async def snippet(ffmpeg, path, index, channels, start, length, side, video, fd):
+        assert not side  # 5.1 and stereo must both use the front mix
+        return noise if video else np.roll(noise, offsets.get(start, 1600))
+
+    monkeypatch.setattr(dubsync, "_read_pcm_snippet", snippet)
+
+    def sample():
+        return asyncio.run(dubsync._sample_shift("ffmpeg", "video", "dub", audio | {"channels": 6}, audio, 1000, None, None))
+
+    plan = sample()
+    assert plan.mode == "copy" and plan.offset == pytest.approx(.2, abs=.001)
+    offsets[245] = 2000
+    assert sample() is None
+
+
+def test_sync_queue_limits_playback_and_favors_next_episode():
+    async def run():
+        queue = dubsync.SyncQueue()
+        seen = []
+        playing = False
+
+        async def task(i):
+            async with queue.slot(i, lambda: playing):
+                seen.append(i)
+
+        async with queue.slot(0, lambda: playing):
+            await task(1)
+            playing = True
+            waiting = [asyncio.create_task(task(i)) for i in (4, 2, 3)]
+            await asyncio.sleep(.05)
+            assert seen == [1]
+        await asyncio.wait_for(asyncio.gather(*waiting), 3)
+        assert seen == [1, 2, 3, 4]
+
+    asyncio.run(run())
+
+
+def test_reference_cache_reuses_only_same_version(monkeypatch):
+    queue = dubsync.SyncQueue()
+    reads = []
+    info = {"audio": [{"index": 0, "channels": 2}], "duration": 40}
+
+    async def probe_track(*args, **kwargs):
+        return info
+
+    async def extract(ffmpeg, path, *args, **kwargs):
+        reads.append(path)
+        return np.zeros(1), False  # A failed candidate still leaves the reference available.
+
+    monkeypatch.setattr(dubsync, "probe_audio", probe_track)
+    monkeypatch.setattr(dubsync, "_stream_envelope", extract)
+    for version in (1, 1, 2):
+        with pytest.raises(dubsync.SyncError):
+            asyncio.run(dubsync.plan_sync("ffmpeg", "ffprobe", "ref", info, "dub", cache_key=version, queue=queue))
+    assert reads == ["ref", "dub", "dub", "ref", "dub"]
+
+
+def test_sync_queue_rechecks_cancellation_before_admission():
+    async def run():
+        queue = dubsync.SyncQueue()
+        cancelled = False
+
+        def check():
+            if cancelled:
+                raise RuntimeError("cancelled")
+
+        async def wait():
+            async with queue.slot(0, lambda: True, check):
+                pytest.fail("A cancelled job was admitted")
+
+        async with queue.slot(1, lambda: True):
+            task = asyncio.create_task(wait())
+            await asyncio.sleep(0)
+            cancelled = True
+        with pytest.raises(RuntimeError, match="cancelled"):
+            await task
+        assert not queue.waiting and queue.running == 0
+
+    asyncio.run(run())

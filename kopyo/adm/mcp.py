@@ -9,14 +9,17 @@ anything on the ADM host.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import os
 import re
 import shlex
 import shutil
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from starlette.requests import Request
@@ -26,7 +29,7 @@ from .. import __version__, dubsync
 from ..db import loads
 from ..probe import ProbeError, probe, probe_audio
 from ..security import Locked, bearer, new_token, token_hash
-from . import library
+from . import dubworker, library
 from .config import via_telerouter
 from .store import ACTIVE
 
@@ -43,7 +46,9 @@ INSTRUCTIONS = ("ADM (agentic download manager): you are fulfilling one media re
 
 
 class ToolError(Exception):
-    pass
+    def __init__(self, message, *, retry_after=0):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 @dataclass
@@ -80,6 +85,11 @@ class McpServer:
         self.imports: dict[str, asyncio.Task] = {}      # upload id -> its import, while it runs or until its result is read
         self.closing = False
         self.dubs = None
+        self.playing = lambda: False
+        self.sync_queue = dubsync.SyncQueue()
+        self.running_dubs = {}
+        self.st.jobs.importing_dub = lambda rid: any(key[0] == rid for key in self.running_dubs)
+        self.syncing = {}
         self._define()
 
     async def stop(self) -> None:
@@ -96,6 +106,12 @@ class McpServer:
     def job_for(self, request_or_headers) -> dict | None:
         headers = getattr(request_or_headers, "headers", request_or_headers)
         tok = bearer(headers)
+        if re.fullmatch(r"adw_[A-Za-z0-9_-]{32,120}", tok):
+            digest = token_hash(tok)
+            for j in self.st.db.q("SELECT * FROM requests WHERE state IN ('starting','working')"):
+                if hmac.compare_digest(loads(j["runtime"], {}).get("dub", {}).get("worker_hash", ""), digest):
+                    return j | {"worker": digest}
+            return None
         if not tok.startswith("adj_"):
             return None
         j = self.st.db.by_token(token_hash(tok))
@@ -108,7 +124,7 @@ class McpServer:
         try:
             root = await self.st.fs(library.root_of, lib.path, self.st.settings.media_roots, wait=30)
         except (library.LibraryError, OSError) as e:
-            raise ToolError(f"the library is not available right now: {e}") from e
+            raise ToolError(f"the library is not available right now: {e}", retry_after=30) from e
         return lib, root
 
     def _base(self, job: dict) -> str:
@@ -163,8 +179,34 @@ class McpServer:
             if dub:
                 # A fast agent can reach the tools before the session poll reports it working.
                 db.move(job["id"], ("starting",), state="working", stage="searching")
-                out["dub"] = dub
+                out["dub"] = {k: v for k, v in dub.items() if k != "worker_hash"}
             return out
+
+        @tool("worker_alive", "Check whether a background dub worker can continue.", _obj({}))
+        async def worker_alive(job):
+            rt = db.runtime(job["id"])
+            if not rt.get("dub", {}).get("worker_hash"):
+                raise ToolError("no worker registered")
+            rt["dub"]["worker_seen"] = time.time()
+            db.set_runtime(job["id"], rt)
+            return {"ok": True, "imported": rt["dub"].get("imported_targets", [])}
+
+        @tool("dub_worker", "Register the SHA256 hex digest of the local .dub-key and return the background worker command.",
+              _obj({"digest": S}, ["digest"]))
+        async def dub_worker(job, digest: str):
+            rt = db.runtime(job["id"])
+            dub = rt.get("dub")
+            if not dub or not re.fullmatch("[0-9a-f]{64}", digest):
+                raise ToolError("expected a dub request and a SHA256 hex digest")
+            base = self._base(job).rstrip("/")
+            if not (base.startswith("https://") or re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+", base)):
+                raise ToolError("worker needs HTTPS or a local tunnel")
+            targets = [t["media_id"] for t in dub["targets"] if t["media_id"] not in dub.get("imported_targets", [])]
+            code = dubworker.bootstrap(base, self.st.tls_ca_pem, targets)
+            dub["worker_hash"] = digest
+            dub["worker_seen"] = time.time()
+            db.set_runtime(job["id"], rt)
+            return {"command": "umask 077; nohup python3 -I -c " + shlex.quote(code) + " </dev/null >dub-worker.log 2>&1 &"}
 
         @tool("report_progress", "Tell the owner what you are doing now (shown in ADM).",
               _obj({"stage": {"type": "string", "enum": STAGES},
@@ -177,7 +219,10 @@ class McpServer:
             db.update(job["id"], stage=stage, message=msg, progress=percent,
                       state="working" if job["state"] == "starting" else job["state"])
             db.event(job["id"], "progress", f"{stage}: {msg}" + (f" ({percent:.0f}%)" if percent is not None else ""))
-            if job["kind"] == "shows" and db.runtime(job["id"]).get("dub"):
+            dub = db.runtime(job["id"]).get("dub")
+            if dub and dub.get("worker_hash"):
+                return {"ok": True, "note": "Check dub-worker.log and completion markers. Only manually handle failed targets."}
+            if job["kind"] == "shows" and dub:
                 return {"ok": True, "note": "Check individual downloads now. Upload and import each ready episode "
                         "immediately while the others download. All targets must be imported before complete_request."}
             return {"ok": True}
@@ -204,8 +249,9 @@ class McpServer:
         @tool("start_upload", "Announce one finished file you will import. Returns an upload id and the curl "
               "command that sends the file to ADM (run it from the folder the file is in).",
               _obj({"filename": {**S, "description": "the local file name, e.g. Movie.2024.1080p.mkv"},
+                    "upload_digest": {**S, "description": "Reserved for the automated dub worker"},
                     "size_bytes": {"type": "integer", "minimum": 1}}, ["filename", "size_bytes"]))
-        async def start_upload(job, filename: str, size_bytes: int):
+        async def start_upload(job, filename: str, size_bytes: int, upload_digest: str = ""):
             lib, _root = await self._lib(job)
             name = os.path.basename(str(filename).strip())
             if not FILENAME_RE.match(name):
@@ -218,12 +264,16 @@ class McpServer:
             free = await self.st.fs(free_in, self.st.settings.staging, wait=30)
             # no waiting from here on: two uploads must not both count on the same space
             if size + db.upload_backlog() + 2 * 1024 ** 3 > free:
-                raise ToolError(f"ADM has only {free / 1024 ** 3:.1f} GB free for uploads")
+                raise ToolError(f"ADM has only {free / 1024 ** 3:.1f} GB free for uploads", retry_after=30)
             if len([u for u in db.uploads(job["id"]) if u["state"] == "open"]) >= 50:
                 raise ToolError("too many unfinished uploads for this request")
+            if upload_digest and not re.fullmatch("[0-9a-f]{64}", upload_digest):
+                raise ToolError("invalid upload digest")
             token = new_token("adu_")
-            u = db.new_upload(job["id"], name, size, token_hash(token))
+            u = db.new_upload(job["id"], name, size, upload_digest or token_hash(token))
             db.event(job["id"], "progress", f"uploading {name} ({human(size)})")
+            if upload_digest:
+                return {"upload_id": u["id"]}
             base = self._base(job)
             is_dub = bool(db.runtime(job["id"]).get("dub"))
             return {"upload_id": u["id"], "url": f"{base}/upload/{u['id']}",
@@ -273,9 +323,10 @@ class McpServer:
 
         @tool("import_dub", "Auto-sync an uploaded dub audio file against an existing library video and save it as a .mka sidecar next to the video.",
               _obj({"upload_id": S,
+                    "background": {"type": "boolean"},
                     "media_id": {"type": "integer", "minimum": 1, "description": "media_id from get_request().dub.targets"}},
                    ["upload_id", "media_id"]))
-        async def import_dub(job, upload_id: str, media_id: int):
+        async def import_dub(job, upload_id: str, media_id: int, background: bool = False):
             lib, root = await self._lib(job)
             dub = db.runtime(job["id"]).get("dub")
             if not dub:
@@ -294,11 +345,24 @@ class McpServer:
                 return {"imported": u["placed"], "library": lib.name, "media_id": int(media_id), "lang": dub["lang"]}
             if u["state"] != "complete":
                 raise ToolError(f"the upload is {u['state']} ({u['received']} of {u['size']} bytes)")
+            key = (job["id"], media_id)
             task = self.imports.get(u["id"])
+            if task and getattr(task, "dub_key", None) != key:
+                raise ToolError("upload already assigned to a different episode")
             if not task:
+                if media_id in dub.get("imported_targets", []):
+                    raise ToolError("this episode was already imported")
+                if key in self.running_dubs:
+                    raise ToolError("this episode is already syncing")
                 task = self.imports[u["id"]] = asyncio.create_task(self._import_dub(job["id"], u["id"], lib, root, target, dub))
+                task.dub_key = key
+                self.running_dubs[key] = task
+                task.add_done_callback(lambda t: self.running_dubs.pop(key, None))
                 task.add_done_callback(lambda t: t.cancelled() or t.exception())
-            await asyncio.wait({task}, timeout=90)
+            if not background:
+                await asyncio.wait({task}, timeout=90)
+            elif not task.done():
+                return {"state": "importing"}
             if not task.done():
                 return {"state": "importing", "note": "still syncing and placing the dub. Call import_dub again with the same arguments in a minute"}
             self.imports.pop(u["id"], None)
@@ -328,6 +392,8 @@ class McpServer:
         @tool("fail_request", "Give up on the request with the reason (nothing usable found, ...). Ends the job.",
               _obj({"reason": S}, ["reason"]))
         async def fail_request(job, reason: str):
+            if self.st.jobs.importing_dub(job["id"]):
+                raise ToolError("a dub is still importing, wait for import_dub before failing the request")
             await self.st.jobs.finish(job["id"], "failed", error=str(reason)[:2000], by_agent=True)
             return {"ok": True}
 
@@ -389,31 +455,37 @@ class McpServer:
 
         free = await self.st.fs(free_in, self.st.settings.staging, wait=30)
         if free < max(src.stat().st_size * 2, 512 * 1024 * 1024):
-            raise ToolError("not enough free staging space to render the synced dub")
+            raise ToolError("not enough free staging space to render the synced dub", retry_after=30)
 
-        db.update(rid, progress=None, stage="verifying", message=f"auto-syncing {lang_name} dub")
         synced = src.with_suffix(".synced.mka")
         shown = -1
 
+        def check_active():
+            if self.closing or (db.request(rid) or {}).get("state") not in ACTIVE:
+                raise ToolError("the request has ended or Kopyo is restarting", retry_after=30)
+
         def syncing(percent: float) -> None:
             nonlocal shown
-            if int(percent) == shown:
+            if int(percent) == shown and percent > 0:
+                return
+            check_active()
+            if int(percent) == shown or self.syncing.setdefault(rid, uid) != uid:
                 return
             shown = int(percent)
-            if self.closing or (db.request(rid) or {}).get("state") not in ACTIVE:
-                raise ToolError("the request has ended or Kopyo is restarting")
-            db.update(rid, stage="verifying", progress=shown)
+            db.update(rid, stage="verifying", progress=shown, message=f"auto-syncing {lang_name} dub")
         try:
             try:
-                async with ctx.opened(m["path"]) as vfd:
+                priority = next(i for i, t in enumerate(dub["targets"]) if t["media_id"] == mid)
+                async with self.sync_queue.slot(priority, self.playing, check_active), ctx.opened(m["path"]) as vfd:
+                    syncing(0)
                     plan = await dubsync.plan_sync(ctx.settings.ffmpeg, ctx.settings.ffprobe, m["path"], vinfo, str(src), video_fd=vfd,
-                                                   on_progress=syncing)
-                await dubsync.render_synced(ctx.settings.ffmpeg, str(src), dinfo, plan, synced,
-                                            lang_code=lang_code, title=lang_name, ffprobe=ctx.settings.ffprobe)
+                                                   on_progress=syncing, cache_key=(mid, *pinned), queue=self.sync_queue)
+                    await dubsync.render_synced(ctx.settings.ffmpeg, str(src), dinfo, plan, synced,
+                                                lang_code=lang_code, title=lang_name, ffprobe=ctx.settings.ffprobe)
                 out_info = await probe_audio(ctx.settings.ffprobe, str(synced))
             except dubsync.SyncSlow as e:
                 raise ToolError("Kopyo could not read the files fast enough to sync them. Nothing is wrong with this dub: don't look for "
-                                "another copy. Wait five minutes, then call import_dub again with the same arguments.") from e
+                                "another copy. Wait five minutes, then call import_dub again with the same arguments.", retry_after=300) from e
             except dubsync.SyncError as e:
                 raise ToolError(f"Auto-sync failed: {e} Find another dubbed copy and try again.") from e
             except (ProbeError, OSError) as e:
@@ -444,6 +516,8 @@ class McpServer:
                 await asyncio.to_thread(library.take_back, root, rel, new)
                 raise ToolError("the request has ended")
         finally:
+            if self.syncing.get(rid) == uid:
+                del self.syncing[rid]
             synced.unlink(missing_ok=True)
 
         full_path = str(root / rel)
@@ -461,7 +535,10 @@ class McpServer:
         db.imported(uid, rid, lib.id, rel, size)
         self.st.pool.submit(src.unlink, True)
         summary = f"synced {rel} ({plan.mode}, offset {plan.offset:+.3f}s, ratio {plan.ratio:.5f}, conf {plan.confidence:.2f})"
-        db.update(rid, progress=None, stage="importing", message=summary)
+        if rid in self.syncing:
+            db.update(rid, nudges=0)
+        else:
+            db.update(rid, nudges=0, progress=None, stage="importing", message=summary)
         db.event(rid, "import", f"{lib.name}: {summary}")
         return {"imported": rel, "library": lib.name, "size": size, "media_id": mid, "lang": lang_code,
                 "sync": {"offset_s": plan.offset, "ratio": plan.ratio, "confidence": plan.confidence,
@@ -491,6 +568,8 @@ class McpServer:
             msg = json.loads(body)
         except ValueError:
             return JSONResponse(_err(None, -32700, "parse error"), status_code=400)
+        if job.get("worker") and isinstance(msg, dict) and msg.get("method") == "dub/worker":
+            return Response(Path(dubworker.__file__).read_bytes(), media_type="text/plain")
         if isinstance(msg, list):
             results = [r for r in [await self._one(job, m) for m in msg[:20]] if r is not None]
             return JSONResponse(results) if results else Response(status_code=202)
@@ -516,6 +595,10 @@ class McpServer:
         if method != "tools/call":
             return _err(mid, -32601, f"method not found: {method}")
         name = str(params.get("name") or "")
+        if job.get("worker") and (name not in ("start_upload", "import_dub", "upload_status", "worker_alive") or (
+            not hmac.compare_digest(self.st.db.runtime(job["id"]).get("dub", {}).get("worker_hash", ""), job["worker"])
+        )):
+            return _err(mid, -32601, "worker operation refused")
         args = params.get("arguments") or {}
         t = self.tools.get(name)
         if not t:
@@ -531,17 +614,19 @@ class McpServer:
         job = self.st.db.request(job["id"]) or job          # fresh state (an earlier call may have ended it)
         if job["state"] not in ACTIVE:
             return _ok(mid, {"content": [{"type": "text", "text": f"the request is {job['state']}"}], "isError": True})
-        log.info("MCP %s for %s", name, job["id"])
+        if not args.get("background") and name != "worker_alive":
+            log.info("MCP %s for %s", name, job["id"])
         try:
             result = await asyncio.wait_for(t.fn(job, **args), 600)
             return _ok(mid, {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
                              "structuredContent": result, "isError": False})
         except ToolError as ex:
-            return _ok(mid, {"content": [{"type": "text", "text": str(ex)}], "isError": True})
+            return _ok(mid, {"content": [{"type": "text", "text": str(ex)}], "isError": True,
+                             "_meta": {"retry_after": ex.retry_after}})
         except library.LibraryError as ex:
             return _ok(mid, {"content": [{"type": "text", "text": str(ex)}], "isError": True})
         except TimeoutError:
-            return _ok(mid, {"content": [{"type": "text", "text": "timed out"}], "isError": True})
+            return _ok(mid, {"content": [{"type": "text", "text": "timed out"}], "isError": True, "_meta": {"retry_after": 30}})
         except (TypeError, ValueError) as ex:
             return _err(mid, -32602, f"invalid arguments: {ex}")
         except Exception as ex:

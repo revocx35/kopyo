@@ -155,6 +155,7 @@ def create_app(settings: Settings, files: tls.TlsFiles, transport=None) -> FastA
     dub = dubs.Dubs(ctx, lib)
     dub.adm = adm
     adm.mcp.dubs = dub
+    adm.mcp.playing = lambda: bool(player.sessions)
     lib.on_scan.append(dub.sync_sidecars)
     lib.after_scan.append(dub.media_changed)
     dubs.register(app, ctx, dub)

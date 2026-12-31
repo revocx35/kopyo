@@ -286,7 +286,8 @@ class Dubs:
         if use_scope == "episode" and first:
             media = [m for m in media if m["id"] == first] or media[:1]
         elif first:
-            media = sorted(media, key=lambda m: (m["id"] != first, m["season"], m["episode"]))
+            pivot = next(((m["season"], m["episode"]) for m in media if m["id"] == first), (0, 0))
+            media.sort(key=lambda m: (m["id"] != first, (m["season"], m["episode"]) < pivot, m["season"], m["episode"]))
 
         missing = [m for m in media if not any(a["lang"] == lang_code for a in self.tracks(m["id"]))]
         if not missing:

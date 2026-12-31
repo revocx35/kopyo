@@ -40,7 +40,7 @@ FINISHED = ("done", "failed", "cancelled")
 STALE_S = 300.0                # agents are asked for a percentage every two minutes
 
 
-SECRET = re.compile(r"\b(ad[ju])_[A-Za-z0-9_-]{16,}")
+SECRET = re.compile(r"\b(ad[juw])_[A-Za-z0-9_-]{16,}")
 
 
 def hide(text: str) -> str:

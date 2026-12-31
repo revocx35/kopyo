@@ -139,6 +139,9 @@ def test_adm_dub_request_and_mcp_import_dub_autosync(admin, library, media, monk
         imp = _mcp(admin, tok, "tools/call", call)
         assert imp["result"]["isError"] is True
         assert "Nothing is wrong with this dub" in imp["result"]["content"][0]["text"]
+    # The unrelated candidate already populated the cache. Exercise cold progress again.
+    assert adm.mcp.sync_queue.cache
+    adm.mcp.sync_queue.cache.clear()
     seen, update = [], adm.db.update
     monkeypatch.setattr(adm.db, "update", lambda rid, **kw: (seen.append(kw.get("progress")), update(rid, **kw)))
     imp = _mcp(admin, tok, "tools/call", call)
@@ -256,3 +259,170 @@ def test_show_dubs_available_individually_but_complete_together(admin, library, 
         else:
             assert not result["isError"]
             assert db.request(rid)["state"] == "done"
+
+
+def test_worker_automatic_import_and_scoped_access(admin, library, media, tmp_path, monkeypatch):
+    import json
+    import shlex
+    import socket
+    import time
+
+    import uvicorn
+
+    from kopyo.adm.jobs import build_prompt
+    from kopyo.adm.store import hide
+
+    wav, video = tmp_path / "audio.wav", tmp_path / "video.mkv"
+    _write_wav(wav, _make_me_and_voice(25), 16000)
+    _mux_video(wav, video, 25)
+    for ep in (1, 2, 3):
+        media(f"tv/Test Show/Season 1/Test Show S01E0{ep}.mkv", src=video)
+    library.scan()
+    ctx, adm = admin.app.state.ctx, admin.app.state.adm
+    cfg = ctx.store.config.adm
+    cfg.telerouter.url = "http://127.0.0.1:47800"
+    cfg.telerouter.token = "tr_test_token"
+    cfg.agent.adm_url = "https://127.0.0.1:8460"
+    ctx.store.save()
+    title = ctx.db.one("SELECT id, imdb FROM titles WHERE kind='show'")
+    key = title["imdb"] or f"l{title['id']}"
+    mid = ctx.db.one("SELECT id FROM media WHERE episode=2")["id"]
+    assert admin.post(f"/api/titles/{key}/dubs", json={"lang": "tr", "first": mid}).json()["queued"] == 3
+    rid = ctx.db.one("SELECT adm_id FROM dub_jobs")["adm_id"]
+    tok, worker = security.new_token("adj_"), security.new_token("adw_")
+    assert worker not in hide(worker)
+    adm.db.update(rid, state="working", token_hash=security.token_hash(tok))
+    rt = adm.db.runtime(rid)
+    assert [t["episode"] for t in rt["dub"]["targets"]] == [2, 3, 1]
+    assert "dub_worker" in build_prompt(adm.db.request(rid), "TV", "", rt)
+    (tmp_path / ".dub-key").write_text(worker)
+    item = {"path": "video.mkv", "stream": 1, "ready": "finished"}
+    (tmp_path / "downloads.json").write_text(json.dumps({str(mid): item}))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        monkeypatch.setattr(adm.mcp, "_base", lambda job: url)
+        server = uvicorn.Server(uvicorn.Config(admin.app, lifespan="off", log_level="error", ws="none"))
+        future = admin.portal.start_task_soon(server.serve, [sock])
+        try:
+            cmd = _mcp(admin, tok, "tools/call", {"name": "dub_worker", "arguments": {
+                "digest": security.token_hash(worker)}})["result"]["structuredContent"]["command"]
+            assert worker not in cmd
+            assert "error" in _mcp(admin, worker, "tools/call", {"name": "fail_request", "arguments": {"reason": "bad"}})
+            args = shlex.split(cmd)
+            with subprocess.Popen(args[args.index("python3"):args.index("-c")+2], cwd=tmp_path) as proc:
+                try:
+                    time.sleep(1)
+                    assert proc.poll() is None and not adm.db.uploads(rid)
+                    (tmp_path / "finished").touch()
+                    for _ in range(125):
+                        if adm.db.imports(rid) or proc.poll() is not None:
+                            break
+                        time.sleep(.2)
+                    assert adm.db.runtime(rid)["dub"]["imported_targets"] == [mid]
+                    assert any(a["lang"] == "tr" for a in admin.get(f"/api/media/{mid}/dubs").json()["audios"])
+                finally:
+                    proc.terminate()
+        finally:
+            server.should_exit = True
+            future.result(5)
+    adm.db.update(rid, state="failed")
+    assert admin.post("/mcp", headers={"Authorization": f"Bearer {worker}"}, json={}).status_code == 401
+
+
+def test_silent_dub_search_retries_only_once_and_leaves_transfers_alone(admin):
+    adm = admin.app.state.adm
+    db = adm.db
+    for runner in ("tr:remote", "ssh1"):
+        rid = db.new_request("shows", "Test", "", "", "", "tv", runner=runner)["id"]
+        db.set_runtime(rid, {"dub": {"targets": [{"media_id": 1}]}})
+        db.update(rid, state="working", stage="searching", token_hash="old", started=10)
+        db.event(rid, "progress", "searching")
+        assert not adm.jobs._watch_dub(rid)
+        db.x("UPDATE events SET at=at-901 WHERE request_id=?", (rid,))
+        db.update(rid, stage="downloading")
+        upload = db.new_upload(rid, "test.mka", 10, "hash")
+        db.x("UPDATE uploads SET updated=updated-901 WHERE request_id=?", (rid,))
+        assert not adm.jobs._watch_dub(rid)
+        db.x("DELETE FROM uploads WHERE id=?", (upload["id"],))
+        assert adm.jobs._watch_dub(rid)
+        assert db.request(rid)["state"] == "queued" and not db.request(rid)["token_hash"]
+        db.update(rid, state="working", stage="searching")
+        assert not adm.jobs._watch_dub(rid)
+        db.update(rid, state="failed")
+
+
+def test_dub_worker_resumes_interrupted_transfer(tmp_path, monkeypatch):
+    from kopyo.adm import dubworker
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "ready").touch()
+    (tmp_path / "audio.mka").write_bytes(b"sample data")
+    item = {"path": "audio.mka", "ready": "ready", "stream": 0}
+    starts, offsets = [], []
+
+    def extract(args, **kw):
+        Path(args[-1]).write_bytes(b"extracted data")
+
+    def call(name, **kw):
+        if name == "start_upload":
+            starts.append(kw["upload_digest"])
+            return {"upload_id": "u_test"}
+        if name == "upload_status":
+            return {"state": "open", "received_bytes": 4}
+        assert name == "import_dub" and kw["background"] and kw["media_id"] == 9
+        return {"imported": "track.mka"}
+
+    def upload(uid, token, f):
+        assert uid == "u_test" and security.token_hash(token) == starts[0]
+        offsets.append(f.tell())
+        if len(offsets) == 1:
+            f.read()
+            return {"state": "open"}
+        assert f.read() == b"acted data"
+        return {"state": "complete"}
+
+    monkeypatch.setattr(dubworker.subprocess, "run", extract)
+    assert dubworker.process(9, item, call, upload, tmp_path)
+    assert dubworker.process(9, item, call, upload, tmp_path)
+    assert offsets == [0, 4] and len(starts) == 1
+
+
+def test_worker_protects_pending_dub_and_releases_idle_agent(admin):
+    import time
+
+    adm = admin.app.state.adm
+    db = adm.db
+    rid = db.new_request("shows", "Test", "", "", "", "tv")["id"]
+    tok = security.new_token("adj_")
+    db.update(rid, state="working", token_hash=security.token_hash(tok), started=time.time())
+    db.set_runtime(rid, {"dub": {"worker_seen": time.time(), "targets": [{"media_id": 1}]}})
+    assert adm.jobs._wait_for_dubs(rid)
+    db.set_runtime(rid, {"dub": {"worker_seen": 10, "targets": [{"media_id": 1}]}})
+    assert not adm.jobs._wait_for_dubs(rid)
+    adm.mcp.running_dubs[rid, 1] = object()
+    assert adm.jobs._wait_for_dubs(rid)
+    failure = {"name": "fail_request", "arguments": {"reason": "one missing"}}
+    assert _mcp(admin, tok, "tools/call", failure)["result"]["isError"]
+    assert db.request(rid)["state"] == "working"
+    del adm.mcp.running_dubs[rid, 1]
+    assert not _mcp(admin, tok, "tools/call", failure)["result"]["isError"]
+
+
+def test_worker_mappings_are_retryable_and_keep_paths_local(tmp_path, monkeypatch):
+    import pytest
+
+    from kopyo.adm import dubworker
+
+    monkeypatch.chdir(tmp_path)
+    assert not dubworker.mappings()
+    path = tmp_path / "downloads.json"
+    for broken in ("{", "[]", "null"):
+        path.write_text(broken)
+        assert not dubworker.mappings()
+    path.write_text('{"1":{"ready":"marker","path":"dub.mka"}}')
+    item = dubworker.mappings()["1"]
+    assert not dubworker.ready(item)
+    for rel in ("../outside", ".adm/token"):
+        with pytest.raises(ValueError):
+            dubworker.ready(item | {"ready": rel})

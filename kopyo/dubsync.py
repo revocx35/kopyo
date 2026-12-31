@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import logging
 import math
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,7 +40,45 @@ CUT_JUMP_S = 0.18                   # minimum offset jump to treat as a mid-movi
 MAX_DURATION_S = 6 * 3600           # safety ceiling (6 hours)
 STALL_S = 120.0                     # give up when ffmpeg delivers nothing for this long, however far it got
 ENVELOPE_MAX_S = 3600.0             # the whole file is read, often over a network: 80 GB at 25 MB/s still fits
-SYNC_SLOTS = asyncio.Semaphore(1)   # serialize heavy sync jobs so playback & RAM stay protected
+
+
+class SyncQueue:
+    """Bound the whole sync including rendering. Never interrupt an admitted job for playback."""
+    def __init__(self):
+        self.changed = asyncio.Condition()
+        self.waiting = []
+        self.running = 0
+        self.cache = OrderedDict()
+
+    @contextlib.asynccontextmanager
+    async def slot(self, priority, playing, check=lambda: None):
+        ticket = (priority, object())
+        async with self.changed:
+            self.waiting.append(ticket)
+            try:
+                while self.running >= (1 if playing() else 2) or min(self.waiting, key=lambda t: t[0]) != ticket:
+                    check()
+                    try:
+                        await asyncio.wait_for(self.changed.wait(), 2)
+                    except TimeoutError:
+                        pass
+                check()
+                self.running += 1
+            finally:
+                self.waiting.remove(ticket)
+                self.changed.notify_all()
+        try:
+            yield
+        finally:
+            async with self.changed:
+                self.running -= 1
+                self.changed.notify_all()
+
+    def remember(self, key, result):
+        self.cache[key] = result
+        self.cache.move_to_end(key)
+        while len(self.cache) > 64 or sum(v[0].nbytes for v in self.cache.values()) > 64 * 1024**2:
+            self.cache.popitem(last=False)
 
 
 class SyncError(Exception):
@@ -492,9 +531,39 @@ def analyze_envelopes(ref_env: np.ndarray, dub_env: np.ndarray, ref_dur: float) 
     return a, final_ratio, conf, pts, segs
 
 
+async def _sample_shift(ffmpeg, video, dub, ref_audio, dub_audio, duration, video_fd, dub_fd, on_progress=None):
+    """Only accept a strong constant match across the timeline. Ambiguity gets full analysis."""
+    use_side = ref_audio["channels"] == dub_audio["channels"] == 2
+    shifts = []
+    for fraction in (0.5, 0.06, 0.94, 0.25, 0.75, 0.375, 0.625):
+        if on_progress:
+            on_progress(0)
+        start = duration * fraction - 5
+        samples = []
+        for path, audio, is_video, fd in ((video, ref_audio, True, video_fd), (dub, dub_audio, False, dub_fd)):
+            try:
+                pcm = await _read_pcm_snippet(ffmpeg, path, audio["index"], audio["channels"],
+                                              start, 10, use_side, is_video, fd=fd)
+            except (ProbeError, OSError):
+                return None
+            if len(pcm) < 9.9 * SR:
+                return None
+            samples.append(pcm)
+        lag, score = await asyncio.to_thread(gcc_phat, *samples, SR * 2)
+        if not math.isfinite(score) or score < 15 or not math.isfinite(lag):
+            return None
+        shifts.append(lag / SR)
+        if max(shifts) - min(shifts) > 0.008:
+            return None
+    offset = round(float(np.median(shifts)), 4)
+    return SyncPlan(offset, 1., 0.95, "copy", [Segment(0, duration, offset)], len(shifts),
+                    round(float(np.std(shifts)) * 1000, 2), -offset if offset < -0.005 else 0.)
+
+
 async def plan_sync(ffmpeg: str, ffprobe: str, video_path: str, video_info: dict, dub_path: str,
                     video_fd: int | None = None, dub_fd: int | None = None,
-                    on_progress: Callable[[float], None] | None = None) -> SyncPlan:
+                    on_progress: Callable[[float], None] | None = None, *,
+                    cache_key=None, queue: SyncQueue | None = None) -> SyncPlan:
     """Compute a high-precision SyncPlan aligning `dub_path` to `video_path`. `on_progress` gets 0 to 95 percent:
     nearly all the time goes into reading the video (to 85), the last steps are short."""
     if not video_info.get("audio"):
@@ -511,73 +580,89 @@ async def plan_sync(ffmpeg: str, ffprobe: str, video_path: str, video_info: dict
             return None
         return lambda done: on_progress(base + share * min(1.0, done / total))
 
-    async with SYNC_SLOTS:
+    key = (cache_key, video_path, ref_audio["index"], ref_audio["channels"], ref_dur)
+    cache = queue.cache if queue is not None and cache_key is not None else None
+    if cache is not None and key in cache:
+        cache.move_to_end(key)
+        ref_env, ref_side = cache[key]
+    else:
+        indexed = {"matroska", "webm", "mov", "mp4", "flac", "wav"}
+        if (all(indexed.intersection(i.get("container", "").split(",")) for i in (video_info, dub_info))
+                and 300 <= ref_dur <= MAX_DURATION_S and abs(ref_dur - dub_info["duration"]) <= 2
+                and abs(ref_base) < 0.005 and abs(dub_base) < 0.005):
+            quick = await _sample_shift(ffmpeg, video_path, dub_path, ref_audio, dub_audio, ref_dur, video_fd, dub_fd, on_progress)
+            if quick:
+                if on_progress:
+                    on_progress(95)
+                return quick
         ref_env, ref_side = await _stream_envelope(ffmpeg, video_path, ref_audio["index"], ref_audio["channels"], True, fd=video_fd,
                                                    on_seconds=report(0, 85, ref_dur))
-        dub_env, dub_side = await _stream_envelope(ffmpeg, dub_path, dub_audio["index"], dub_audio["channels"], False, fd=dub_fd,
-                                                   on_seconds=report(85, 10, float(dub_info["duration"] or 0)))
-        _offset, _ratio, coarse_conf, pts, segs = await asyncio.to_thread(analyze_envelopes, ref_env, dub_env, ref_dur)
-        if coarse_conf < MIN_CONFIDENCE:
-            raise SyncError(f"Auto-sync confidence too low ({coarse_conf:.2f}); this dub may not match the video.")
+        if cache is not None:
+            queue.remember(key, (ref_env, ref_side))
+    dub_env, dub_side = await _stream_envelope(ffmpeg, dub_path, dub_audio["index"], dub_audio["channels"], False, fd=dub_fd,
+                                               on_seconds=report(85, 10, float(dub_info["duration"] or 0)))
+    _offset, _ratio, coarse_conf, pts, segs = await asyncio.to_thread(analyze_envelopes, ref_env, dub_env, ref_dur)
+    if coarse_conf < MIN_CONFIDENCE:
+        raise SyncError(f"Auto-sync confidence too low ({coarse_conf:.2f}); this dub may not match the video.")
 
-        # Stage 3: GCC-PHAT millisecond refinement on up to 6 spread-out anchors per segment
-        refined_segs: list[Segment] = []
-        all_residuals: list[float] = []
-        fine_hits = 0
-        for seg in segs:
-            seg_pts = [p for p in pts if seg.ref_start <= p[0] <= seg.ref_end]
-            if not seg_pts:
-                seg_pts = [(0.5 * (seg.ref_start + seg.ref_end), seg.offset, 5.0)]
-            seg_pts.sort(key=lambda p: p[0])
-            picks = [seg_pts[round(i * (len(seg_pts) - 1) / 5)] for i in range(6)] if len(seg_pts) > 6 else seg_pts
-            fine_offsets: list[tuple[float, float, float]] = []
-            snip_len = min(12.0, max(4.0, (seg.ref_end - seg.ref_start) * 0.4))
-            for t_ref, _y, _z in picks:
-                r_start = max(0.0, t_ref - snip_len * 0.5)
-                d_center = r_start * seg.ratio + seg.offset
-                margin = 1.5
-                d_start = max(0.0, d_center - margin)
-                d_len = snip_len * seg.ratio + 2 * margin
-                try:
-                    r_pcm = await _read_pcm_snippet(ffmpeg, video_path, ref_audio["index"], ref_audio["channels"],
-                                                    r_start, snip_len, ref_side, True, fd=video_fd, base_start=ref_base)
-                    d_pcm = await _read_pcm_snippet(ffmpeg, dub_path, dub_audio["index"], dub_audio["channels"],
-                                                    d_start, d_len, dub_side, False, fd=dub_fd, base_start=dub_base)
-                except (ProbeError, OSError):
-                    continue
-                if len(r_pcm) < SR * 2 or len(d_pcm) < SR * 2:
-                    continue
-                if _drift_needs_reencode(seg.ratio, ref_dur):
-                    n_out = max(1, int(len(d_pcm) / seg.ratio))
-                    xs = np.clip(np.arange(n_out, dtype=np.float64) * seg.ratio, 0.0, len(d_pcm) - 1.0)
-                    d_pcm = np.interp(xs, np.arange(len(d_pcm), dtype=np.float64), d_pcm).astype(np.float32)
-                lag_samp, z = await asyncio.to_thread(gcc_phat, r_pcm, d_pcm, int((margin + 0.5) * SR))
-                if z >= 5.5:
-                    fine_off = d_start + (lag_samp / SR) * seg.ratio - r_start * seg.ratio
-                    fine_offsets.append((r_start + snip_len * 0.5, fine_off, z))
-                    fine_hits += 1
-            if fine_offsets:
-                vals = np.array([f[1] for f in fine_offsets], dtype=np.float64)
-                med = float(np.median(vals))
-                if len(segs) == 1 and len(fine_offsets) >= 3:
-                    ft = np.array([f[0] for f in fine_offsets], dtype=np.float64)
-                    fy = np.array([f[1] + f[0] * (seg.ratio - 1.0) for f in fine_offsets], dtype=np.float64)
-                    fw = np.array([f[2] for f in fine_offsets], dtype=np.float64)
-                    fa, fb, fin = _ransac_line(ft, fy, fw, tol=0.025)
-                    if np.sum(fin) >= 2:
-                        new_ratio = 1.0 + fb
-                        if not _drift_needs_reencode(new_ratio, ref_dur):
-                            new_ratio = 1.0
-                            fa = float(np.median(fy[fin]))
-                        seg = Segment(seg.ref_start, seg.ref_end, fa, new_ratio)
-                        all_residuals.extend(np.abs(fy[fin] - (fa + (new_ratio - 1.0) * ft[fin])).tolist())
-                    else:
-                        seg = Segment(seg.ref_start, seg.ref_end, med, seg.ratio)
-                        all_residuals.extend(np.abs(vals - med).tolist())
+    # Stage 3: GCC-PHAT millisecond refinement on up to 6 spread-out anchors per segment
+    refined_segs: list[Segment] = []
+    all_residuals: list[float] = []
+    fine_hits = 0
+    for seg in segs:
+        seg_pts = [p for p in pts if seg.ref_start <= p[0] <= seg.ref_end]
+        if not seg_pts:
+            seg_pts = [(0.5 * (seg.ref_start + seg.ref_end), seg.offset, 5.0)]
+        seg_pts.sort(key=lambda p: p[0])
+        picks = [seg_pts[round(i * (len(seg_pts) - 1) / 5)] for i in range(6)] if len(seg_pts) > 6 else seg_pts
+        fine_offsets: list[tuple[float, float, float]] = []
+        snip_len = min(12.0, max(4.0, (seg.ref_end - seg.ref_start) * 0.4))
+        for t_ref, _y, _z in picks:
+            r_start = max(0.0, t_ref - snip_len * 0.5)
+            d_center = r_start * seg.ratio + seg.offset
+            margin = 1.5
+            d_start = max(0.0, d_center - margin)
+            d_len = snip_len * seg.ratio + 2 * margin
+            try:
+                r_pcm = await _read_pcm_snippet(ffmpeg, video_path, ref_audio["index"], ref_audio["channels"],
+                                                r_start, snip_len, ref_side, True, fd=video_fd, base_start=ref_base)
+                d_pcm = await _read_pcm_snippet(ffmpeg, dub_path, dub_audio["index"], dub_audio["channels"],
+                                                d_start, d_len, dub_side, False, fd=dub_fd, base_start=dub_base)
+            except (ProbeError, OSError):
+                continue
+            if len(r_pcm) < SR * 2 or len(d_pcm) < SR * 2:
+                continue
+            if _drift_needs_reencode(seg.ratio, ref_dur):
+                n_out = max(1, int(len(d_pcm) / seg.ratio))
+                xs = np.clip(np.arange(n_out, dtype=np.float64) * seg.ratio, 0.0, len(d_pcm) - 1.0)
+                d_pcm = np.interp(xs, np.arange(len(d_pcm), dtype=np.float64), d_pcm).astype(np.float32)
+            lag_samp, z = await asyncio.to_thread(gcc_phat, r_pcm, d_pcm, int((margin + 0.5) * SR))
+            if z >= 5.5:
+                fine_off = d_start + (lag_samp / SR) * seg.ratio - r_start * seg.ratio
+                fine_offsets.append((r_start + snip_len * 0.5, fine_off, z))
+                fine_hits += 1
+        if fine_offsets:
+            vals = np.array([f[1] for f in fine_offsets], dtype=np.float64)
+            med = float(np.median(vals))
+            if len(segs) == 1 and len(fine_offsets) >= 3:
+                ft = np.array([f[0] for f in fine_offsets], dtype=np.float64)
+                fy = np.array([f[1] + f[0] * (seg.ratio - 1.0) for f in fine_offsets], dtype=np.float64)
+                fw = np.array([f[2] for f in fine_offsets], dtype=np.float64)
+                fa, fb, fin = _ransac_line(ft, fy, fw, tol=0.025)
+                if np.sum(fin) >= 2:
+                    new_ratio = 1.0 + fb
+                    if not _drift_needs_reencode(new_ratio, ref_dur):
+                        new_ratio = 1.0
+                        fa = float(np.median(fy[fin]))
+                    seg = Segment(seg.ref_start, seg.ref_end, fa, new_ratio)
+                    all_residuals.extend(np.abs(fy[fin] - (fa + (new_ratio - 1.0) * ft[fin])).tolist())
                 else:
                     seg = Segment(seg.ref_start, seg.ref_end, med, seg.ratio)
                     all_residuals.extend(np.abs(vals - med).tolist())
-            refined_segs.append(seg)
+            else:
+                seg = Segment(seg.ref_start, seg.ref_end, med, seg.ratio)
+                all_residuals.extend(np.abs(vals - med).tolist())
+        refined_segs.append(seg)
 
     final_offset = refined_segs[0].offset
     final_ratio = refined_segs[0].ratio

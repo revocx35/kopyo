@@ -73,15 +73,29 @@ Existing video files that need the {lang_name} dub:
 How to work:
 1. Call adm get_request first: it has the exact `dub.targets` list (media_id, video_rel, dub_rel) and upload rules.
 2. Work only in your current folder (the job folder); keep downloads and temporary files here.
-3. Find a real {lang_name} dubbed copy (or standalone {lang_name} dub audio track) of this {kind_word}. Do NOT replace the existing video. Report each stage through adm report_progress with a short message:
+3. Search independent sources concurrently (up to three). Prefer verified standalone {lang_name} audio,
+   then a matching dub with the smallest download that preserves audio quality. Do not download redundant copies.
+   Start the first listed episode first, then following episodes in order. Give each its own completion signal.
+   Find a real {lang_name} dubbed copy (or standalone {lang_name} dub audio track) of this {kind_word}. Do NOT replace the existing video. Report each stage through adm report_progress with a short message:
    use stage="searching" before searching, stage="downloading" as soon as a transfer starts with its percent, and again with the
    real percent about every two minutes while it runs (never wait longer than that in one command),
    then "verifying" while checking audio and "uploading" when sending it. Report "searching" again if trying another source.
    For shows, keep downloads running in the background and check individual files at least every minute.
-   As soon as any requested episode finishes, do steps 4 through 7 for it immediately. Never wait for the season,
+   Process each episode immediately via the worker below or the manual fallback. Never wait for the season,
    pack or show to finish. Prioritize the first target when several are ready. Skip media IDs in dub.imported_targets.
+   Automate steps 4-6 on Python 3.10+ with ffmpeg. Start this worker once while transfers run:
+   umask 077; python3 -I -c 'import secrets,hashlib,pathlib; k="adw_"+secrets.token_urlsafe(32); pathlib.Path(".dub-key").open("x").write(k); print(hashlib.sha256(k.encode()).hexdigest())'
+   Call dub_worker(digest) with ONLY the printed digest. Never reveal the key. Atomically write downloads.json:
+   {{"123":{{"path":"episode.mkv","stream":1,"ready":"episode.done"}}}} (123 is the media_id, stream is the absolute
+   ffprobe audio stream index). Use a downloader completion hook or background polling every 3 seconds to create
+   each marker ONLY after verifying that file is complete, correct episode/language, not commentary or a sample.
+   Never rely on size alone. Update mappings atomically. Run the returned command once. Check dub-worker.log and
+   get_request regularly. Report while searching at least every two minutes. Keep the agent active until imports finish.
+   Replace a failed source with a fresh path and fresh marker. Don't also manually upload the same target.
+   If the worker's worker_seen timestamp is stale by over two minutes, restart it with a fresh key.
+   If unsupported or failed, use steps 4-7 manually.
 4. If you downloaded a full dubbed video, extract ONLY the {lang_name} audio stream locally so the upload is small and fast:
-   ffmpeg -i <video> -map 0:a:<stream_index> -c copy <name>.mka
+   ffmpeg -i <video> -map 0:<absolute_audio_stream_index> -c copy <name>.mka
 5. Check the extracted audio (ffprobe): right language, right episode/movie, complete length, not a sample or commentary.
 6. For each target file: call start_upload(filename, size_bytes), run the curl command it returns, then call import_dub(upload_id, media_id). Kopyo will automatically sync the dub to the existing video and save it next to the video as a .mka sidecar.
 7. If import_dub says auto-sync failed (wrong release/cut/episode), find another source and try again. If it says Kopyo was too slow, keep this dub and call it again later.
@@ -97,6 +111,8 @@ def build_prompt(job: dict, library_name: str, guidance: str, runtime: dict | No
     dub = (runtime or {}).get("dub")
     if dub:
         lines = []
+        if dub.get("recovered"):
+            lines.append("Resuming a silent job. Inspect existing files and transfers first. Reuse them and avoid duplicate downloads.")
         for t in dub.get("targets") or []:
             ep = f" S{t['season']:02d}E{t['episode']:02d}" if kind == "shows" else ""
             lines.append(f"- media_id={t['media_id']}{ep}: {t['video_rel']} -> {t['dub_rel']}")
@@ -142,6 +158,7 @@ class Jobs:
         self._next_try: dict[str, float] = {}
         self._fails: dict[str, int] = {}
         self.transport = None          # tests: an httpx transport for telerouter
+        self.importing_dub = lambda rid: False
         self.on_finish = None          # called with the job id when a job ends
         self.ssh: SshRunner = SshRunner(state.settings.data_dir, state.settings.internal_port)
 
@@ -338,6 +355,47 @@ class Jobs:
             await self.finish(j["id"], "failed", error="the agent stopped without completing the request" +
                                                        (f": {reply[:500]}" if reply else ""))
 
+    def _dub_activity(self, rid):
+        db = self.st.db
+        j = db.request(rid)
+        last = db.one("SELECT MAX(at) AS at FROM events WHERE request_id=? AND kind IN ('progress','import')", (rid,))["at"]
+        upload = db.one("SELECT MAX(updated) AS at FROM uploads WHERE request_id=?", (rid,))["at"]
+        return max(last or 0, upload or 0, j["started"] or j["created"])
+
+    def _wait_for_dubs(self, rid):
+        """Leave the finished agent turn unconsumed while the worker makes progress."""
+        if self.importing_dub(rid):
+            return True
+        dub = self.st.db.runtime(rid).get("dub")
+        if not dub or time.time() - dub.get("worker_seen", 0) > 120:
+            return False
+        return (len(dub.get("imported_targets", [])) < len(dub["targets"])
+                and time.time() - self._dub_activity(rid) < 600)
+
+    def _watch_dub(self, rid: str) -> bool:
+        """Busy agents cannot receive a message. Retry once in the same folder after sustained silence."""
+        db = self.st.db
+        j = db.request(rid)
+        if not j or j["state"] != "working":
+            return False
+        rt = db.runtime(rid)
+        dub = rt.get("dub")
+        if not dub or dub.get("recovered") or rt.get("owner_messages") or self.importing_dub(rid):
+            return False
+        if time.time() - max(self._dub_activity(rid), rt.get("last_output", 0), dub.get("worker_seen", 0)) < 900:
+            return False
+        if any(u["state"] == "open" for u in db.uploads(rid)):
+            return False
+        if not db.move(rid, ("working",), state="queued", token_hash="", stage="", progress=None,
+                       message="Retrying a silent dub request"):
+            return False
+        dub["recovered"] = True
+        dub.pop("worker_hash", None)
+        dub.pop("worker_seen", None)
+        db.set_runtime(rid, rt)
+        db.event(rid, "recovery", "No dub activity for 15 minutes. Retrying once in the same folder.")
+        return True
+
     async def _check(self, tr: TelerouterClient, j: dict) -> None:
         db, cfg = self.st.db, self.st.store.config
         if self._timed_out(j):
@@ -364,6 +422,8 @@ class Jobs:
             if not db.move(j["id"], ("starting",), state="working", stage=j["stage"] if j["stage"] != "starting" else "searching"):
                 return
             db.event(j["id"], "state", "the agent is working on it")
+        elif state == "working":
+            self._watch_dub(j["id"])
         elif state == "failed":
             await self.finish(j["id"], "failed", error=f"agent session failed: {s.get('error') or 'unknown'}")
         elif state == "lost" and time.time() - j["updated"] > LOST_S:
@@ -372,6 +432,8 @@ class Jobs:
         elif state == "closed":
             await self.finish(j["id"], "failed", error="the agent session was closed")
         elif state == "idle" and int(s.get("turns") or 0) > j["session_turns"]:
+            if self._wait_for_dubs(j["id"]):
+                return
             db.update(j["id"], session_turns=int(s.get("turns") or 0))
 
             async def send(text: str) -> None:
@@ -393,13 +455,33 @@ class Jobs:
             if j["state"] == "starting":     # a start that never got an agent (crash/restart mid-start): retry
                 await self._requeue(j, "the agent did not start; trying again")
             return
+        if rt.get("waiting_dub"):
+            if self._wait_for_dubs(j["id"]) and not rt.get("owner_messages"):
+                return
+            rt.pop("waiting_dub")
+            pending = rt.pop("owner_messages", [])
+            db.set_runtime(j["id"], rt)
+            await self._next_turn(j, m, "\n".join(pending) or "Check get_request and dub-worker.log. Finish or recover remaining targets.")
+            return
+        offset = rt.get("offset")
         try:
             rt, result = await self.ssh.poll(m, rt)
         except SshError as e:
             db.update(j["id"], message=f"can't reach {m.name}: {e}")    # the agent keeps working; look again later
             return
+        if offset != rt.get("offset"):
+            rt["last_output"] = time.time()
         self._save_turn(j["id"], rt)       # not over what a cancel or the owner wrote while we were asking
+        if result is None and self._watch_dub(j["id"]):
+            try:
+                await self.ssh.stop(m, rt)
+            except SshError:
+                await self.finish(j["id"], "failed", error="could not stop the silent agent safely")
         if result is None or db.request(j["id"])["state"] in FINISHED:
+            return
+        if not rt.get("owner_messages") and self._wait_for_dubs(j["id"]):
+            rt["waiting_dub"] = True
+            db.set_runtime(j["id"], rt)
             return
         db.update(j["id"], session_turns=int(rt.get("turn") or 0))
         if result["error"] and not result["text"]:
