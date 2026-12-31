@@ -110,8 +110,10 @@ class SyncPlan:
     playback_delay: float = 0.0     # residual delay (s) applied at playback: >0 delays dub, <0 trims dub
 
 
-def _me_filter(channels: int) -> tuple[list[str], int]:
+def _me_filter(channels: int, front_pair: bool = False) -> tuple[list[str], int]:
     """ffmpeg audio filter + output channel count to isolate M&E (Music & Effects) from dialogue."""
+    if front_pair and channels >= 5:
+        return ["-af", "pan=stereo|c0=c0|c1=c1", "-ac", "2"], 2
     if channels >= 5:
         # In 5.1/7.1 layouts c0=FL, c1=FR (dialogue is predominantly in c2=FC).
         return ["-af", "pan=mono|c0=0.5*c0+0.5*c1", "-ac", "1"], 1
@@ -123,11 +125,11 @@ def _me_filter(channels: int) -> tuple[list[str], int]:
 
 async def _stream_envelope(ffmpeg: str, path: str, stream_idx: int, channels: int,
                            is_video: bool, fd: int | None = None,
-                           on_seconds: Callable[[float], None] | None = None) -> tuple[np.ndarray, bool]:
+                           on_seconds: Callable[[float], None] | None = None, front_pair: bool = False) -> tuple[np.ndarray, bool]:
     """Stream 8 kHz s16le PCM from ffmpeg and compute a 100 Hz M&E energy+onset feature vector.
     `on_seconds` hears how many seconds of sound are done; when it raises, the work stops.
     Returns (envelope, used_side_channel)."""
-    af, out_ch = _me_filter(channels)
+    af, out_ch = _me_filter(channels, front_pair)
     inp = source(path, fd) if is_video else audio_source(path, fd)
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", *inp,
            "-t", str(MAX_DURATION_S), "-map", f"0:{stream_idx}", "-vn", "-sn", "-dn",
@@ -212,9 +214,9 @@ async def _read_pcm_snippet(ffmpeg: str, path: str, stream_idx: int, channels: i
                             start: float, length: float, use_side: bool,
                             is_video: bool, fd: int | None = None, base_start: float = 0.0) -> np.ndarray:
     """Read a short 8 kHz mono float32 PCM snippet (M&E-isolated) for GCC-PHAT refinement."""
-    if channels >= 5:
+    if channels >= 5 and not use_side:
         af = ["-af", "pan=mono|c0=0.5*c0+0.5*c1", "-ac", "1"]
-    elif channels == 2 and use_side:
+    elif channels >= 2 and use_side:
         af = ["-af", "pan=mono|c0=0.5*c0-0.5*c1", "-ac", "1"]
     else:
         af = ["-ac", "1"]
@@ -580,7 +582,8 @@ async def plan_sync(ffmpeg: str, ffprobe: str, video_path: str, video_info: dict
             return None
         return lambda done: on_progress(base + share * min(1.0, done / total))
 
-    key = (cache_key, video_path, ref_audio["index"], ref_audio["channels"], ref_dur)
+    mixed = min(ref_audio["channels"], dub_audio["channels"]) == 2 and max(ref_audio["channels"], dub_audio["channels"]) >= 5
+    key = (cache_key, mixed, video_path, ref_audio["index"], ref_audio["channels"], ref_dur)
     cache = queue.cache if queue is not None and cache_key is not None else None
     if cache is not None and key in cache:
         cache.move_to_end(key)
@@ -596,12 +599,25 @@ async def plan_sync(ffmpeg: str, ffprobe: str, video_path: str, video_info: dict
                     on_progress(95)
                 return quick
         ref_env, ref_side = await _stream_envelope(ffmpeg, video_path, ref_audio["index"], ref_audio["channels"], True, fd=video_fd,
-                                                   on_seconds=report(0, 85, ref_dur))
+                                                   on_seconds=report(0, 85, ref_dur), front_pair=mixed)
         if cache is not None:
             queue.remember(key, (ref_env, ref_side))
     dub_env, dub_side = await _stream_envelope(ffmpeg, dub_path, dub_audio["index"], dub_audio["channels"], False, fd=dub_fd,
-                                               on_seconds=report(85, 10, float(dub_info["duration"] or 0)))
-    _offset, _ratio, coarse_conf, pts, segs = await asyncio.to_thread(analyze_envelopes, ref_env, dub_env, ref_dur)
+                                               on_seconds=report(85, 10, float(dub_info["duration"] or 0)), front_pair=mixed)
+    def analyze():
+        if mixed and ref_dur >= 60:
+            # Different downmixes have different sustained levels. Match short transients
+            # against a one-second local baseline, preserving the full coverage requirements.
+            kernel = np.ones(101, dtype=np.float32) / 101
+            def highpass(x):
+                return x - np.convolve(x, kernel, mode="same") if len(x) >= len(kernel) else x
+            try:
+                return analyze_envelopes(highpass(ref_env), highpass(dub_env), ref_dur)
+            except SyncError:
+                pass
+        return analyze_envelopes(ref_env, dub_env, ref_dur)
+
+    _offset, _ratio, coarse_conf, pts, segs = await asyncio.to_thread(analyze)
     if coarse_conf < MIN_CONFIDENCE:
         raise SyncError(f"Auto-sync confidence too low ({coarse_conf:.2f}); this dub may not match the video.")
 

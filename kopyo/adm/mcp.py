@@ -179,6 +179,8 @@ class McpServer:
             if dub:
                 # A fast agent can reach the tools before the session poll reports it working.
                 db.move(job["id"], ("starting",), state="working", stage="searching")
+                if len(dub["targets"]) > 1:
+                    out["uploads"] = "Use dub_worker only. Supply original unmodified sources. Two rejected sources per episode maximum."
                 out["dub"] = {k: v for k, v in dub.items() if k != "worker_hash"}
             return out
 
@@ -221,9 +223,9 @@ class McpServer:
             db.event(job["id"], "progress", f"{stage}: {msg}" + (f" ({percent:.0f}%)" if percent is not None else ""))
             dub = db.runtime(job["id"]).get("dub")
             if dub and dub.get("worker_hash"):
-                return {"ok": True, "note": "Check dub-worker.log and completion markers. Only manually handle failed targets."}
+                return {"ok": True, "note": "Check dub-worker.log. Map a different source for failed targets after starting the others."}
             if job["kind"] == "shows" and dub:
-                return {"ok": True, "note": "Check individual downloads now. Upload and import each ready episode "
+                return {"ok": True, "note": "Start dub_worker now for multiple targets. Process each ready episode "
                         "immediately while the others download. All targets must be imported before complete_request."}
             return {"ok": True}
 
@@ -345,6 +347,9 @@ class McpServer:
                 return {"imported": u["placed"], "library": lib.name, "media_id": int(media_id), "lang": dub["lang"]}
             if u["state"] != "complete":
                 raise ToolError(f"the upload is {u['state']} ({u['received']} of {u['size']} bytes)")
+            rejected = dub.get("rejected", {}).get(str(media_id), [])
+            if u["id"] not in self.imports and (u["id"] in rejected or len(rejected) >= 2):
+                raise ToolError("Source already rejected or episode limit reached. Continue with other episodes.")
             key = (job["id"], media_id)
             task = self.imports.get(u["id"])
             if task and getattr(task, "dub_key", None) != key:
@@ -354,7 +359,18 @@ class McpServer:
                     raise ToolError("this episode was already imported")
                 if key in self.running_dubs:
                     raise ToolError("this episode is already syncing")
-                task = self.imports[u["id"]] = asyncio.create_task(self._import_dub(job["id"], u["id"], lib, root, target, dub))
+                async def attempt():
+                    try:
+                        return await self._import_dub(job["id"], u["id"], lib, root, target, dub)
+                    except ToolError as exc:
+                        if not exc.retry_after:
+                            rt = db.runtime(job["id"])
+                            rt["dub"].setdefault("rejected", {}).setdefault(str(media_id), []).append(u["id"])
+                            db.set_runtime(job["id"], rt)
+                            db.event(job["id"], "system", f"Rejected dub for media {media_id}. Continuing with other episodes.")
+                        raise
+
+                task = self.imports[u["id"]] = asyncio.create_task(attempt())
                 task.dub_key = key
                 self.running_dubs[key] = task
                 task.add_done_callback(lambda t: self.running_dubs.pop(key, None))
@@ -599,6 +615,11 @@ class McpServer:
             not hmac.compare_digest(self.st.db.runtime(job["id"]).get("dub", {}).get("worker_hash", ""), job["worker"])
         )):
             return _err(mid, -32601, "worker operation refused")
+        if name in ("start_upload", "import_dub") and not job.get("worker"):
+            dub = self.st.db.runtime(job["id"]).get("dub")
+            if dub and len(dub["targets"]) > 1:
+                return _ok(mid, {"isError": True, "content": [{"type": "text", "text":
+                    "Multi-episode requests require dub_worker. Map the unmodified source in downloads.json."}]})
         args = params.get("arguments") or {}
         t = self.tools.get(name)
         if not t:

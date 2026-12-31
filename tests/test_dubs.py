@@ -244,12 +244,19 @@ def test_show_dubs_available_individually_but_complete_together(admin, library, 
     first, second = [t["media_id"] for t in call("get_request")["structuredContent"]["dub"]["targets"]]
     progress = call("report_progress", stage="downloading", message="in progress")["structuredContent"]
     assert "each ready episode" in progress["note"]
+    assert call("start_upload", filename="manual.mka", size_bytes=123)["isError"]
+    worker = security.new_token("adw_")
+    call("dub_worker", digest=security.token_hash(worker))
+
+    def via_worker(name, **args):
+        return _mcp(admin, worker, "tools/call", {"name": name, "arguments": args})["result"]
+
     for mid in (second, first):
-        upload = call("start_upload", filename=f"{mid}.mka", size_bytes=audio.stat().st_size)["structuredContent"]
+        upload = via_worker("start_upload", filename=f"{mid}.mka", size_bytes=audio.stat().st_size)["structuredContent"]
         bearer = upload["command"].split("Bearer ")[1].split("'")[0]
         uid = upload["upload_id"]
         assert admin.put(f"/upload/{uid}", headers={"Authorization": f"Bearer {bearer}"}, content=audio.read_bytes()).is_success
-        assert not call("import_dub", upload_id=uid, media_id=mid)["isError"]
+        assert not via_worker("import_dub", upload_id=uid, media_id=mid)["isError"]
         tracks = admin.get(f"/api/media/{mid}/dubs").json()["audios"]
         assert any(a["lang"] == "tr" for a in tracks)
         result = call("complete_request", summary="done")
@@ -383,6 +390,7 @@ def test_dub_worker_resumes_interrupted_transfer(tmp_path, monkeypatch):
         return {"state": "complete"}
 
     monkeypatch.setattr(dubworker.subprocess, "run", extract)
+    monkeypatch.setattr(dubworker, "repair_clock", lambda path: None)
     assert dubworker.process(9, item, call, upload, tmp_path)
     assert dubworker.process(9, item, call, upload, tmp_path)
     assert offsets == [0, 4] and len(starts) == 1
@@ -426,3 +434,45 @@ def test_worker_mappings_are_retryable_and_keep_paths_local(tmp_path, monkeypatc
     for rel in ("../outside", ".adm/token"):
         with pytest.raises(ValueError):
             dubworker.ready(item | {"ready": rel})
+
+
+def test_repeated_segment_timestamps():
+    from kopyo.adm.dubworker import repeated_timestamps
+
+    def packets(times):
+        return [f"{t},32".encode() for t in times]
+
+    times = [32 * (n - n // 40) for n in range(160)]
+    assert repeated_timestamps(packets(times))
+    assert not repeated_timestamps(packets([i * 32 for i in range(160)]))
+    assert not repeated_timestamps(packets(times + [times[-1] + 1000]))
+    assert not repeated_timestamps(packets(times) + [b"12,N/A"])
+
+
+def test_two_bad_dubs_leave_other_episodes_available(admin, library, media, monkeypatch):
+    from kopyo.adm.mcp import ToolError
+
+    media("tv/Test Show/Season 1/Test Show S01E01.mkv")
+    media("tv/Test Show/Season 1/Test Show S01E02.mkv")
+    library.scan()
+    app = admin.app.state
+    db = app.adm.db
+    runner = app.adm.mcp
+    rid = db.new_request("shows", "Test", "", "", "", app.ctx.cfg.libraries[-1].path)["id"]
+    worker = security.new_token("adw_")
+    db.set_runtime(rid, {"dub": {"worker_hash": security.token_hash(worker), "targets": [{"media_id": 1}, {"media_id": 2}]}})
+    db.update(rid, state="working")
+    seen = []
+
+    async def reject(rid, uid, lib, root, target, dub):
+        seen.append(target["media_id"])
+        raise ToolError("wrong episode")
+
+    monkeypatch.setattr(runner, "_import_dub", reject)
+    for mid in (1, 1, 1, 2):
+        u = db.new_upload(rid, "source.mka", 123, "hash")
+        db.set_upload(u["id"], state="complete")
+        call = {"name": "import_dub", "arguments": {"upload_id": u["id"], "media_id": mid}}
+        assert _mcp(admin, worker, "tools/call", call)["result"]["isError"]
+    assert seen == [1, 1, 2]
+    db.update(rid, state="cancelled")

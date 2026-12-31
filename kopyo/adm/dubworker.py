@@ -81,6 +81,40 @@ def mappings():
     return items if isinstance(items, dict) else {}
 
 
+def repeated_timestamps(lines):
+    """Only rebuild a fixed packet clock with repeated timestamps and no other discontinuities."""
+    previous = step = None
+    repeats = count = 0
+    for line in lines:
+        try:
+            pts, duration = map(int, line.strip().split(b","))
+        except ValueError:
+            return False
+        if duration <= 0 or (step is not None and duration != step):
+            return False
+        if previous is not None:
+            if pts - previous not in (0, step):
+                return False
+            repeats += pts == previous
+        previous, step = pts, duration
+        count += 1
+    return 3 <= repeats < count * .05
+
+
+def repair_clock(audio):
+    # HLS concatenation can give two different audio packets the same presentation
+    # timestamp. Keep every packet and the source codec, correcting only the clock.
+    with tempfile.TemporaryFile() as packets:
+        subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts,duration",
+                        "-of", "csv=p=0", str(audio)], stdout=packets, check=True, timeout=120)
+        packets.seek(0)
+        if repeated_timestamps(packets):
+            fixed = audio.with_suffix(".fixed.mka")
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(audio), "-map", "0:a:0", "-c:a", "copy",
+                            "-bsf:a", "setts=ts=N*DURATION", str(fixed)], check=True, timeout=180)
+            fixed.replace(audio)
+
+
 def process(mid, item, call, upload, work):
     src = ready(item)
     if not src:
@@ -98,6 +132,7 @@ def process(mid, item, call, upload, work):
                             "-format_whitelist", "matroska,webm,mov,mp4,avi,mpegts,mpeg,asf,ogg,aac,ac3,eac3,dts,mp3,flac,wav,adts",
                             "-i", "file:" + str(src), "-map", f"0:{stream}", "-vn", "-sn", "-dn", "-c:a", "copy",
                             "-f", "matroska", str(audio)], check=True, timeout=1800, stderr=subprocess.DEVNULL)
+            repair_clock(audio)
             key = "adu_" + secrets.token_urlsafe(32)
             u = call("start_upload", filename=audio.name, size_bytes=audio.stat().st_size,
                      upload_digest=hashlib.sha256(key.encode()).hexdigest())
@@ -145,6 +180,7 @@ def main(base, ca, targets, token):
         return request(base, ca, key, "/upload/" + uid, f)
 
     active, attempts, failed, wake, syncing = {}, {}, {}, {}, set()
+    failures = {}
     check_at = 0
     pending = list(targets)
     deadline = time.monotonic() + 86400
@@ -176,6 +212,10 @@ def main(base, ca, targets, token):
                 except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
                     print(mid, str(exc) if isinstance(exc, ValueError) else type(exc).__name__, flush=True)
                     failed[mid] = version
+                    failures[mid] = failures.get(mid, 0) + 1
+                    if failures[mid] >= 2:
+                        print(mid, "two sources failed, continuing with the remaining targets", flush=True)
+                        pending.remove(mid)
             if not pending:
                 break
             if time.monotonic() >= check_at:

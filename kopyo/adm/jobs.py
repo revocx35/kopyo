@@ -72,7 +72,15 @@ Existing video files that need the {lang_name} dub:
 {guidance}
 How to work:
 1. Call adm get_request first: it has the exact `dub.targets` list (media_id, video_rel, dub_rel) and upload rules.
-2. Work only in your current folder (the job folder); keep downloads and temporary files here.
+2. Work only in this job folder. Never read or download the library video, inspect other jobs, or run Kopyo code.
+   Use only real unmodified dubbed audio. Never mix in original audio, create channels, change speed, filter,
+   test with another language, or synthesize a track. The worker handles timestamps. Kopyo handles alignment.
+   For multiple targets the worker is REQUIRED. Register and start it immediately with an empty downloads.json.
+   Target first playback under 10 minutes. Download the next episodes concurrently so each is ready before
+   the previous one ends. Start the first listed episode as soon as a source is found, never wait for other links.
+   Keep at least three downloads moving when available. For segmented sources fetch independent segments
+   concurrently with a small pool, check completeness and preserve order. Never serialize the season on sync.
+   After a rejection continue other episodes first. Try at most two distinct sources per episode, never variants.
 3. Search independent sources concurrently (up to three). Prefer verified standalone {lang_name} audio,
    then a matching dub with the smallest download that preserves audio quality. Do not download redundant copies.
    Start the first listed episode first, then following episodes in order. Give each its own completion signal.
@@ -81,7 +89,7 @@ How to work:
    real percent about every two minutes while it runs (never wait longer than that in one command),
    then "verifying" while checking audio and "uploading" when sending it. Report "searching" again if trying another source.
    For shows, keep downloads running in the background and check individual files at least every minute.
-   Process each episode immediately via the worker below or the manual fallback. Never wait for the season,
+   Process each episode immediately via the worker below. Never wait for the season,
    pack or show to finish. Prioritize the first target when several are ready. Skip media IDs in dub.imported_targets.
    Automate steps 4-6 on Python 3.10+ with ffmpeg. Start this worker once while transfers run:
    umask 077; python3 -I -c 'import secrets,hashlib,pathlib; k="adw_"+secrets.token_urlsafe(32); pathlib.Path(".dub-key").open("x").write(k); print(hashlib.sha256(k.encode()).hexdigest())'
@@ -93,7 +101,7 @@ How to work:
    get_request regularly. Report while searching at least every two minutes. Keep the agent active until imports finish.
    Replace a failed source with a fresh path and fresh marker. Don't also manually upload the same target.
    If the worker's worker_seen timestamp is stale by over two minutes, restart it with a fresh key.
-   If unsupported or failed, use steps 4-7 manually.
+   Manual steps 4-7 are only for single-target jobs. For shows update mappings and let the worker import.
 4. If you downloaded a full dubbed video, extract ONLY the {lang_name} audio stream locally so the upload is small and fast:
    ffmpeg -i <video> -map 0:<absolute_audio_stream_index> -c copy <name>.mka
 5. Check the extracted audio (ffprobe): right language, right episode/movie, complete length, not a sample or commentary.
