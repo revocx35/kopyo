@@ -111,3 +111,11 @@ Kopyo may face the internet. Protected: accounts, service keys, the media folder
 - **Container.** Runs as an ordinary user, read-only, no capabilities, no new privileges, memory and process limits, one port.
 
 Accepted: the certificate is self-signed unless one is supplied; service keys lie unencrypted in `config.json` (0600), because the server needs them unattended; an admin can do anything Kopyo can.
+
+## Built-in Hermes
+The optional builtin-hermes runner uses one ACP stream per request over a private Unix socket.
+A host broker starts a disposable, unprivileged Docker container with no network interface except loopback.
+Closing ACP ends the job environment. New turns use the same ACP session. After a restart ADM starts a fresh
+sandbox with a fresh job token and retains imported dub targets. The broker exposes only three job sockets
+for public HTTPS, the internal ADM API and model completions. Only the broker holds the provider key.
+Single movie dubs can prepare a versioned audio reference during search when playback is idle. See sandbox/README.md.

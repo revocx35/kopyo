@@ -306,7 +306,7 @@ export async function agents(v) {
     if (run) model.set(run.models, run.agent_default, own ? own.default_model : g.telerouter_model);
     fill(state, h('p' + (a.problem ? '.warn' : '.ok'), a.problem ? `Not ready: ${a.problem}.` : 'Ready'),
         h('label.sw.long', h('span', 'Default agent'), select([...a.runners.map(r => [r.id, runnerName(r)]), ...(a.runners.some(r => r.id === g.default_runner) ? [] : [[g.default_runner, 'None yet']])], g.default_runner, x => act(null, async () => { await saveAgent({ default_runner: x }); paint(); }), 'Default agent')),
-        run && h('.sw.col', h('span', 'Default model', h('small', 'ADM uses this agent and model when it takes over by itself')), model),
+        run && h('.sw.col', h('span', 'Default model', h('small', 'ADM uses this agent and model when it takes over by itself')), run.id === 'builtin-hermes' ? run.default_model : model),
         h('label.sw', h('span', 'Jobs at the same time'), select([1, 2, 3, 4, 6, 10].map(n => [n, String(n)]), g.max_concurrent, x => act(null, () => saveAgent({ max_concurrent: Number(x) })), 'Jobs at the same time')),
         h('label.sw', h('span', 'Give up after'), select([1, 3, 6, 12, 24, 48].map(n => [n, plural(n, 'hour')]), g.job_timeout_hours, x => act(null, () => saveAgent({ job_timeout_hours: Number(x) })), 'Give up after')));
     fill(rows, a.machines.map(m => hit(m.name, `${m.agent || KINDS[m.kind]} on ${m.username}@${m.host}`, h('small' + (!m.enabled ? '.off' : m.status.error ? '.no' : '.ok'), m.enabled ? m.status.error ? 'Problem' : 'On' : 'Off'), () => machine(m))));

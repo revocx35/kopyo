@@ -1,0 +1,17 @@
+[Unit]
+Description=Kopyo Hermes sandbox launcher
+After=docker.service
+Requires=docker.service
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/kopyo/sandbox/broker.py
+EnvironmentFile=/etc/kopyo-hermes.env
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0022
+LimitNOFILE=4096
+ExecStopPost=/usr/bin/rm -f /var/lib/kopyo-hermes/hermes.sock
+
+[Install]
+WantedBy=multi-user.target

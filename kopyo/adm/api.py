@@ -21,6 +21,7 @@ from .. import security
 from ..config import merge_secrets, redact
 from ..ctx import Ctx, validate
 from ..net import RemoteError
+from . import sandbox
 from .config import AGENTS, MODEL_RE, AgentSettings, Machine, Telerouter, via_telerouter
 from .jobs import Jobs, gone
 from .mcp import McpServer
@@ -112,6 +113,8 @@ class Adm:
         """What is missing in the settings for ADM (or this one of its agents) to take a job; '' = nothing."""
         c = self.ctx.cfg.adm
         runner = runner or c.agent.default_runner
+        if runner == sandbox.RUNNER:
+            return "" if sandbox.Acp(self.st.settings.data_dir).path.is_socket() else "Hermes sandbox unavailable"
         if via_telerouter(runner):
             if not (c.telerouter.url and c.telerouter.token):
                 return "no agent is set up yet"
@@ -160,6 +163,10 @@ class Adm:
     def runners(self) -> list[dict]:
         """What an admin can choose from when giving a request to ADM. Call look() first."""
         c, out = self.ctx.cfg.adm, []
+        if not self.problem(sandbox.RUNNER) or c.agent.default_runner == sandbox.RUNNER:
+            out.append(dict(id=sandbox.RUNNER, name="Built-in", agent="Hermes", label="Hermes sandbox",
+                            models=[sandbox.MODEL], default_model=sandbox.MODEL, agent_default=sandbox.MODEL,
+                            problem=self.problem(sandbox.RUNNER)))
         if c.telerouter.url and c.telerouter.token:
             main = main_machine(c.telerouter, self.offered)
             many = Counter(m["agent"] for m in self.offered)
@@ -334,16 +341,17 @@ def register(app: FastAPI, ctx: Ctx, adm: Adm) -> None:
             old = c.agent.model_dump()
             new["agent"] = validate(AgentSettings, old | {k: v for k, v in body["agent"].items() if k in old and v is not None})
             if new["agent"].default_runner != c.agent.default_runner:
-                if not via_telerouter(new["agent"].default_runner):
+                if new["agent"].default_runner != sandbox.RUNNER and not via_telerouter(new["agent"].default_runner):
                     find(new["agent"].default_runner)
                 elif new["agent"].default_runner not in {x["id"] for x in adm.runners()}:
-                    raise HTTPException(404, "telerouter does not offer that agent.")
+                    raise HTTPException(404, "That agent is unavailable.")
                 if "telerouter_model" not in body["agent"]:
                     new["agent"].telerouter_model = ""          # it belonged to the other agent
         before = main_machine(c.telerouter, adm.offered)
         for k, v in new.items():
             setattr(c, k, v)
-        await adm.look()
+        if c.agent.default_runner != sandbox.RUNNER or "telerouter" in body:
+            await adm.look()
         main = main_machine(c.telerouter, adm.offered)
         if main and c.agent.default_runner == f"tr:{main['id']}":
             c.agent.default_runner = "telerouter"               # the same machine, under the name it has now

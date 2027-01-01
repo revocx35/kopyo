@@ -29,7 +29,7 @@ from .. import __version__, dubsync
 from ..db import loads
 from ..probe import ProbeError, probe, probe_audio
 from ..security import Locked, bearer, new_token, token_hash
-from . import dubworker, library
+from . import dubworker, library, sandbox
 from .config import via_telerouter
 from .store import ACTIVE
 
@@ -88,13 +88,47 @@ class McpServer:
         self.playing = lambda: False
         self.sync_queue = dubsync.SyncQueue()
         self.running_dubs = {}
+        self.preparing = {}
         self.st.jobs.importing_dub = lambda rid: any(key[0] == rid for key in self.running_dubs)
         self.syncing = {}
         self._define()
 
+    async def _prepare_reference(self, rid, mid):
+        """Overlap a single movie's likely stereo-dub analysis with search, only when idle."""
+        ctx, queue = self.st.ctx, self.sync_queue
+        try:
+            m = ctx.db.one("SELECT * FROM media WHERE id=? AND gone=0", (mid,))
+            info = loads(m["probe"], {}) if m else {}
+            if not info.get("audio") or queue.running or queue.waiting or self.playing():
+                return
+            audio = next((a for a in info["audio"] if a.get("default")), info["audio"][0])
+            mixed = audio["channels"] >= 5
+            key = ((mid, m["size"], m["mtime"]), mixed, m["path"], audio["index"], audio["channels"],
+                   float(info.get("duration") or 0))
+            if key in queue.cache:
+                return
+
+            def check(_=0):
+                if self.closing or self.playing() or any(t[0] < 1000 for t in queue.waiting) or (self.st.db.request(rid) or {}).get("state") not in ACTIVE:
+                    raise dubsync.SyncError("Stopped background analysis")
+
+            async with queue.slot(1000, self.playing, check), ctx.opened(m["path"]) as fd:
+                st = await ctx.fs(os.fstat, fd, wait=10)
+                if (st.st_size, st.st_mtime) != (m["size"], m["mtime"]):
+                    return
+                result = await dubsync._stream_envelope(ctx.settings.ffmpeg, m["path"], audio["index"], audio["channels"],
+                                                        True, fd=fd, on_seconds=check, front_pair=mixed)
+                queue.remember(key, result)
+        except Exception:
+            # A failed prediction must never fail the import. Normal sync will do its own analysis.
+            log.debug("Background analysis skipped for %s", rid, exc_info=True)
+
     async def stop(self) -> None:
         """Kopyo shuts down: copies stop and leave nothing behind, finished ones are written down. The agent asks again later."""
         self.closing = True
+        for task in self.preparing.values():
+            task.cancel()
+        await asyncio.gather(*self.preparing.values(), return_exceptions=True)
         if self.imports:
             _done, stuck = await asyncio.wait(self.imports.values(), timeout=15)
             for t in stuck:                             # a share that hangs. Its thread can't be stopped, but nobody listens to
@@ -132,6 +166,8 @@ class McpServer:
         # from the machine itself, not the job's saved runtime: the agent's first calls can arrive before ADM
         # has stored the runtime of the turn it just started (that race once handed out an empty upload URL)
         runner = job.get("runner") or "telerouter"
+        if runner == sandbox.RUNNER:
+            return sandbox.BASE
         if not via_telerouter(runner):
             m = next((x for x in self.st.store.config.machines if x.id == runner), None)
             if m:
@@ -222,6 +258,12 @@ class McpServer:
                       state="working" if job["state"] == "starting" else job["state"])
             db.event(job["id"], "progress", f"{stage}: {msg}" + (f" ({percent:.0f}%)" if percent is not None else ""))
             dub = db.runtime(job["id"]).get("dub")
+            rid = job["id"]
+            if (job["runner"] == sandbox.RUNNER and stage == "searching" and job["kind"] == "movies"
+                    and dub and len(dub["targets"]) == 1 and rid not in self.preparing):
+                task = asyncio.create_task(self._prepare_reference(rid, dub["targets"][0]["media_id"]))
+                self.preparing[rid] = task
+                task.add_done_callback(lambda _: self.preparing.pop(rid, None))
             if dub and dub.get("worker_hash"):
                 return {"ok": True, "note": "Check dub-worker.log. Map a different source for failed targets after starting the others."}
             if job["kind"] == "shows" and dub:
@@ -512,6 +554,14 @@ class McpServer:
         try:
             try:
                 priority = next(i for i, t in enumerate(dub["targets"]) if t["media_id"] == mid)
+                if rid in self.preparing:
+                    task = self.preparing[rid]
+                    ref = next((a for a in vinfo["audio"] if a.get("default")), vinfo["audio"][0])
+                    a, b = ref["channels"], dinfo["audio"][0]["channels"]
+                    mismatch = (a >= 5) != (min(a, b) == 2 and max(a, b) >= 5)
+                    if mismatch or abs(float(vinfo.get("duration") or 0) - dinfo["duration"]) <= 2:
+                        task.cancel()  # Let the seven-sample check run immediately.
+                    await asyncio.wait([task])
                 async with self.sync_queue.slot(priority, self.playing, check_active), ctx.opened(m["path"]) as vfd:
                     syncing(0)
                     plan = await dubsync.plan_sync(ctx.settings.ffmpeg, ctx.settings.ffprobe, m["path"], vinfo, str(src), video_fd=vfd,

@@ -47,7 +47,7 @@ export async function giveToAdm(r, changed, btn) {
     return;
   }
   let run = ready.find(x => x.id === a.agent.default_runner) || ready[0];
-  const model = modelPicker('Model'), take = x => { run = x; model.set(x.models, x.default_model); };
+  const model = modelPicker('Model'), take = x => { run = x; model.set(x.models, x.default_model); model.querySelector("button").disabled = x.id === "builtin-hermes"; };
   const agents = h('.picks', { role: 'radiogroup', 'aria-label': 'Agent' }, a.runners.map(x => h('label.pick' + (x.problem ? '.not' : ''), h('input', { type: 'radio', name: 'runner', value: x.id, checked: x === run, disabled: !!x.problem, onchange: () => take(x) }),
     h('span', h('b', runnerName(x)), (x.problem || x.id === a.agent.default_runner) && h('small', x.problem ? cap(x.problem) : 'Your default')))));
   take(run);

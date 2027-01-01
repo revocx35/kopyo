@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from .. import security
 from ..net import RemoteError
+from . import sandbox
 from .config import via_telerouter
 from .remote import TelerouterClient, main_machine, offered
 from .sshrun import SshError, SshRunner
@@ -122,7 +123,10 @@ def build_prompt(job: dict, library_name: str, guidance: str, runtime: dict | No
     if dub:
         lines = []
         if dub.get("recovered"):
-            lines.append("Resuming a silent job. Inspect existing files and transfers first. Reuse them and avoid duplicate downloads.")
+            if job.get("runner") == sandbox.RUNNER:
+                lines.append("Fresh sandbox after recovery. Check imported targets before resuming.")
+            else:
+                lines.append("Resuming a silent job. Inspect existing files and transfers first. Reuse them and avoid duplicate downloads.")
         for t in dub.get("targets") or []:
             ep = f" S{t['season']:02d}E{t['episode']:02d}" if kind == "shows" else ""
             lines.append(f"- media_id={t['media_id']}{ep}: {t['video_rel']} -> {t['dub_rel']}")
@@ -167,6 +171,7 @@ class Jobs:
         self._wake = asyncio.Event()
         self._next_try: dict[str, float] = {}
         self._fails: dict[str, int] = {}
+        self.sandboxes: dict[str, sandbox.Acp] = {}
         self.transport = None          # tests: an httpx transport for telerouter
         self.importing_dub = lambda rid: False
         self.on_finish = None          # called with the job id when a job ends
@@ -185,6 +190,8 @@ class Jobs:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._task
             self._task = None
+        for rid in list(self.sandboxes):
+            await self._close_sandbox(rid)
         await self.ssh.close_all()
 
     def wake(self) -> None:
@@ -223,9 +230,20 @@ class Jobs:
             except RemoteError as e:
                 log.info("telerouter: %s", e)
         for j in active:
-            if not via_telerouter(j["runner"]):
+            if j["runner"] == sandbox.RUNNER:
+                await self._check_sandbox(j)
+            elif not via_telerouter(j["runner"]):
                 await self._check_ssh(j)
         for j in db.to_clean():              # finished jobs whose agent is still there
+            if j["runner"] == sandbox.RUNNER:
+                rt = db.runtime(j["id"])
+                agent = self.sandboxes.get(j["id"])
+                if agent and not agent.turn.done() and time.time() < rt["cleanup_after"]:
+                    continue
+                await self._close_sandbox(j["id"])
+                rt.pop("cleanup_after", None)
+                db.set_runtime(j["id"], rt)
+                continue
             await (self._cleanup_telerouter(j) if via_telerouter(j["runner"]) else self._cleanup_ssh(j))
         free = self.st.store.config.agent.max_concurrent - len([j for j in db.outstanding() if j["state"] in ACTIVE])
         now = time.time()
@@ -233,6 +251,8 @@ class Jobs:
             if free <= 0:
                 break
             if self._next_try.get(j["id"], 0) > now:
+                continue
+            if j["runner"] == sandbox.RUNNER and self.sandboxes:
                 continue
             free -= 1
             await self._start(j)
@@ -253,7 +273,12 @@ class Jobs:
         db = self.st.db
         lib = self.st.store.library(j["library_id"])
         m = self.machine(j["runner"]) if not via_telerouter(j["runner"]) else None
-        if via_telerouter(j["runner"]):
+        if j["runner"] == sandbox.RUNNER:
+            problem = "" if sandbox.Acp(self.st.settings.data_dir).path.is_socket() else "Hermes sandbox unavailable"
+            if j["model"] and j["model"] != sandbox.MODEL:
+                await self.finish(j["id"], "failed", error="Unsupported sandbox model")
+                return
+        elif via_telerouter(j["runner"]):
             problem = ("Kopyo's address for agents is not set (Admin, Built-in ADM)" if not cfg.agent.adm_url else
                        "telerouter is not set up (Admin, Built-in ADM)"
                        if not (cfg.telerouter.url and cfg.telerouter.token) else "")
@@ -265,15 +290,27 @@ class Jobs:
             return
         token = security.new_token("adj_")
         model = j["model"] or (m.default_model if m else (cfg.agent.telerouter_model if j["runner"] == cfg.agent.default_runner else ""))
+        if j["runner"] == sandbox.RUNNER:
+            model = sandbox.MODEL
         import json as _json
         prev_rt = db.runtime(j["id"])
         keep_rt = {"dub": prev_rt["dub"]} if "dub" in prev_rt else {}
+        if j["runner"] == sandbox.RUNNER:
+            for key in ("worker_hash", "worker_seen"):
+                keep_rt.get("dub", {}).pop(key, None)
+            if prev_rt.get("owner_messages"):
+                keep_rt["owner_messages"] = prev_rt["owner_messages"]
         if not db.move(j["id"], ("queued",), state="starting", token_hash=security.token_hash(token), message="", stage="starting",
                   error="", started=time.time(), attempts=j["attempts"] + 1, nudges=0, session_turns=0,
                   session_id="", session_name="", runtime=_json.dumps(keep_rt)):
             return                       # cancelled while we were busy with another job
         db.event(j["id"], "state", "starting the agent" + (f" ({model})" if model else ""))
         prompt = build_prompt(j, lib.name, cfg.agent.guidance, prev_rt)
+        if j["runner"] == sandbox.RUNNER:
+            agent = self.sandboxes[j["id"]] = sandbox.Acp(self.st.settings.data_dir)
+            db.update(j["id"], model=model)
+            agent.send(prompt + sandbox.HINT, token)
+            return
         if m:
             await self._start_ssh(j, m, prompt, token, model)
             return
@@ -312,6 +349,66 @@ class Jobs:
         db.update(j["id"], message=f"session {s.get('name')} on {s.get('machine')}")
         db.event(j["id"], "system", f"agent session {s.get('name')} on {s.get('machine')} (folder {s.get('folder')})")
         log.info("job %s: session %s on %s", j["id"], s.get("name"), s.get("machine"))
+
+    async def _close_sandbox(self, rid):
+        agent = self.sandboxes.pop(rid, None)
+        if agent:
+            await agent.close()
+
+    async def _check_sandbox(self, j):
+        rid, db = j["id"], self.st.db
+        j = db.request(rid)
+        if not j or j["state"] not in ACTIVE:
+            return
+        agent = self.sandboxes.get(rid)
+        if self._timed_out(j):
+            await self.finish(rid, "failed", error="Hermes sandbox timed out")
+            return
+        if not agent:
+            await self._requeue(j, "Hermes connection interrupted")
+            return
+        if agent.session:
+            self._next_try.pop(rid, None)
+            self._fails.pop(rid, None)
+        if agent.session and j["state"] == "starting":
+            db.move(rid, ("starting",), state="working", stage="searching", session_name="Hermes ACP")
+        rt = db.runtime(rid)
+        if rt.get("offset") != agent.activity:
+            rt.update(offset=agent.activity, last_output=time.time())
+            db.set_runtime(rid, rt)
+        if not agent.turn.done():
+            if self._watch_dub(rid):
+                await self._close_sandbox(rid)
+            return
+        if agent.turn.cancelled() or agent.turn.exception():
+            detail = "cancelled" if agent.turn.cancelled() else type(agent.turn.exception()).__name__
+            db.event(rid, "system", f"Hermes ACP stopped ({detail})")
+            await self._close_sandbox(rid)
+            if j["attempts"] >= 3:
+                await self.finish(rid, "failed", error="Hermes disconnected repeatedly")
+            else:
+                await self._requeue(j, "Hermes connection failed")
+            return
+        if self.importing_dub(rid) or (self._wait_for_dubs(rid) and not rt.get("owner_messages")):
+            rt["waiting_dub"] = True
+            db.set_runtime(rid, rt)
+            return
+        waiting = rt.pop("waiting_dub", False)
+        result = agent.turn.result()
+        reason = result.get("stopReason") if isinstance(result, dict) else None
+        db.event(rid, "system", "Hermes turn ended: " + (reason if reason in ("end_turn", "max_tokens", "cancelled") else "other"))
+        pending = rt.pop("owner_messages", [])
+        db.set_runtime(rid, rt)
+        if pending:
+            agent.send("\n".join(f"[ADM, from the owner about request {rid}] {t}" for t in pending))
+            return
+        if waiting:
+            agent.send("Check get_request and dub-worker.log. Finish or recover remaining targets.")
+            return
+
+        async def send(text):
+            agent.send(text)
+        await self._turn_over(j, "", send)
 
     async def _start_ssh(self, j: dict, m, prompt: str, token: str, model: str) -> None:
         db = self.st.db
@@ -403,7 +500,7 @@ class Jobs:
         dub.pop("worker_hash", None)
         dub.pop("worker_seen", None)
         db.set_runtime(rid, rt)
-        db.event(rid, "recovery", "No dub activity for 15 minutes. Retrying once in the same folder.")
+        db.event(rid, "recovery", "No dub activity for 15 minutes. Retrying once.")
         return True
 
     async def _check(self, tr: TelerouterClient, j: dict) -> None:
@@ -540,6 +637,8 @@ class Jobs:
 
     def agent_label(self, j: dict) -> str:
         """Where and with what a request runs, for the request page."""
+        if j["runner"] == sandbox.RUNNER:
+            return "Hermes sandbox · " + sandbox.MODEL
         if via_telerouter(j["runner"]):
             return " · ".join(x for x in ("telerouter", j["session_name"], j["model"]) if x)
         m = self.machine(j["runner"])
@@ -551,6 +650,8 @@ class Jobs:
         """SSH jobs: the agent's recent output; None for telerouter jobs (ask telerouter)."""
         if via_telerouter(j["runner"]):
             return None
+        if j["runner"] == sandbox.RUNNER:
+            return f"Hermes ACP activity updates: {self.st.db.runtime(j['id']).get('offset', 0)}"
         return "\n".join(self.st.db.runtime(j["id"]).get("screen") or []) or "(no output yet)"
 
     # -- ending a job -----------------------------------------------------------------------------
@@ -571,7 +672,8 @@ class Jobs:
             # the job loop cleans up, so whoever ended the job does not wait for another machine. An agent that ended
             # it itself is still finishing its turn: let it (max 3 min)
             rt = db.runtime(rid)
-            rt["cleanup_after"] = time.time() + (180 if by_agent and not via_telerouter(j["runner"]) else 0)
+            grace = 12 if j["runner"] == sandbox.RUNNER else 180
+            rt["cleanup_after"] = time.time() + (grace if by_agent and not via_telerouter(j["runner"]) else 0)
             db.set_runtime(rid, rt)
         self.wake()
 

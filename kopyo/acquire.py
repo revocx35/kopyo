@@ -22,6 +22,7 @@ import time
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from .adm import sandbox
 from .adm.api import Adm
 from .adm.config import MODEL_RE, RUNNER_MAX
 from .adm.library import LibraryError, clean_rel
@@ -315,7 +316,8 @@ class Acquire:
         d["blocked"] = ""
         if not force and (not h.enabled or d.get("adm_next", 0) > time.time()):
             return False
-        await self.adm.look()
+        if (runner or self.ctx.cfg.adm.agent.default_runner) != sandbox.RUNNER:
+            await self.adm.look()
         problem = self.adm.trouble(runner)
         try:
             library, folder = self._target(r, st.folder)
@@ -685,7 +687,8 @@ def register(app: FastAPI, ctx: Ctx, acq: Acquire) -> None:
     async def to_adm(rid: int, request: Request, body: Give | None = None):
         body = body or Give()
         if body.runner:
-            await acq.adm.look()
+            if body.runner != sandbox.RUNNER:
+                await acq.adm.look()
             chosen = next((x for x in acq.adm.runners() if x["id"] == body.runner), None)
             if not chosen:
                 raise HTTPException(422, "That agent is not set up.")

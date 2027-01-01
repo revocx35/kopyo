@@ -1,0 +1,7 @@
+services:
+  kopyo:
+    environment:
+      KOPYO_HERMES_DIR: /var/lib/kopyo-hermes
+    volumes:
+      - /var/lib/kopyo-hermes:/var/lib/kopyo-hermes:ro
+      - /var/lib/kopyo-hermes/agent:/var/lib/kopyo-hermes/agent

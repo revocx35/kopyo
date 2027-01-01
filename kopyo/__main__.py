@@ -27,7 +27,12 @@ async def serve() -> None:
     internal = uvicorn.Server(uvicorn.Config(
         app.state.internal, host="127.0.0.1", port=settings.internal_port, proxy_headers=False, server_header=False, log_level="warning",
         timeout_keep_alive=30, timeout_graceful_shutdown=5, lifespan="off", limit_concurrency=100))
-    await asyncio.gather(public.serve(), internal.serve())
+    servers = [public, internal]
+    if directory := os.getenv("KOPYO_HERMES_DIR"):
+        servers.append(uvicorn.Server(uvicorn.Config(
+            app.state.internal, uds=os.path.join(directory, "agent", "adm.sock"), proxy_headers=False,
+            server_header=False, log_level="warning", lifespan="off", timeout_keep_alive=30, timeout_graceful_shutdown=5, limit_concurrency=100)))
+    await asyncio.gather(*(server.serve() for server in servers))
 
 
 async def run() -> None:
