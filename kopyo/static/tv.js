@@ -44,7 +44,11 @@ function find(d) {
 function first() {
   const root = scope();
   if (root !== document.body) return root.querySelector('[aria-checked=true]') || all(root).find(el => !el.closest('.dhead')) || all(root)[0] || null;
-  return all().find(el => el.matches('.info .acts .btn, .empty .btn, .gate .in, .wall .tile, .adm .btn')) || null;
+  // Stop at the first usable action instead of measuring every poster on Home.
+  for (const el of root.querySelectorAll('.info .acts .btn, .empty .btn, .gate .in, .wall .tile, .adm .btn')) {
+    if (el.matches(CAN) && !el.matches(NOT) && usable(el)) return el;
+  }
+  return null;
 }
 
 function focus(el, slow) {
@@ -261,6 +265,7 @@ document.addEventListener('focusin', e => {
 document.addEventListener('focusout', e => { if (typing === e.target && e.relatedTarget) { typing = null; e.target.readOnly = true; } });
 
 addEventListener('kopyo:shown', e => {
+  returnTo = null;     // the sidebar must not retain the previous screen and its posters
   entry = e.detail.entry; firstEntry = firstEntry || entry; untouched = true; typing = null;
   if (player()) { document.activeElement?.blur(); rest(); return; }
   const was = e.detail.back && places.get(entry), search = !was && location.hash === '#/discover/search' && app.querySelector('.search input');
@@ -271,6 +276,7 @@ addEventListener('kopyo:shown', e => {
 // Whatever took the focus away (a rebuilt row, a closed dialog, a button that is busy), give it back.
 let waited = 0, shifted = 0;
 setInterval(() => {
+  if (document.hidden) return;
   if (typing && !typing.isConnected) typing = null;
   if (player() && scope() === document.body || typing) return;
   const here = current();

@@ -102,7 +102,7 @@ export function shelf(v, name, cards, { href, cls = '', note } = {}) {
     strip.scrollBy({ left: way * Math.max(1, Math.floor((room + 20) / step)) * step, behavior: calm.matches ? 'auto' : 'smooth' });
   };
   const arrow = (icon, label, way) => h('button.turn.' + icon, { type: 'button', tabindex: -1, 'aria-label': `${name}: ${label}`, hidden: true, onclick: () => turn(way) }, ico(icon));
-  const prev = arrow('left', 'back', -1), next = arrow('right', 'more', 1);
+  const prev = !TV && arrow('left', 'back', -1), next = !TV && arrow('right', 'more', 1);
   const sync = () => {
     if (TV) { places.set(name, strip.scrollLeft); return; }        // no arrows there, and measuring in every frame costs
     const max = strip.scrollWidth - strip.clientWidth, x = strip.scrollLeft;
@@ -113,14 +113,17 @@ export function shelf(v, name, cards, { href, cls = '', note } = {}) {
   el.put = list => {
     strip.replaceChildren(...list);
     faces().forEach((f, i) => { f.tabIndex = i ? -1 : 0; });
+    if (TV && !places.get(name)) return;
     requestAnimationFrame(() => { if (places.get(name)) strip.scrollLeft = places.get(name); sync(); });
   };
   if (!TV) strip.addEventListener('focusin', e => { if (e.target.matches('.tile, .face')) faces().forEach(f => { f.tabIndex = f === e.target ? 0 : -1; }); });
   strip.addEventListener('scroll', sync, { passive: true });
-  const watch = new ResizeObserver(sync);
-  watch.observe(strip);
-  const forget = v.end(() => watch.disconnect());
-  el.drop = () => { watch.disconnect(); forget(); };          // when another row takes its place
+  if (!TV) {
+    const watch = new ResizeObserver(sync);
+    watch.observe(strip);
+    const forget = v.end(() => watch.disconnect());
+    el.drop = () => { watch.disconnect(); forget(); };          // when another row takes its place
+  }
   el.put(cards);
   return el;
 }

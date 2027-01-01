@@ -27,7 +27,7 @@ async function check(browser, width, tv) {
       case '/api/library': return json({ titles: titles('Movie'), shelves: {} });
       case '/api/media/1': return json({ key: 'l1', title: 'Film', duration: 600, now: Date.now() / 1000,
         markers: {}, languages: [], subtitles: [], names: {} });
-      case '/api/titles/l1': return json({ position: 123 });
+      case '/api/titles/l1': return json({ key: 'l1', kind: 'movie', title: 'Film', in_library: true, position: 123 });
       case '/api/play':
         caps = route.request().postDataJSON().caps;
         starts++;
@@ -41,7 +41,39 @@ async function check(browser, width, tv) {
           (tv ? 'tv.html' : 'index.html') : path.basename(url.pathname)) });
     }
   });
-  await page.goto('https://kopyo.test/#/discover/search');
+  if (tv) {
+    const scripts = [];
+    page.on('request', r => { if (r.resourceType() === 'script') scripts.push(path.basename(r.url())); });
+    await page.goto('https://kopyo.test/?hdr=1#/home');
+    await page.locator('.hero .acts .btn:focus').waitFor();
+    assert.equal(await page.locator('.shelf .turn').count(), 0);
+    for (const file of ['browse.js', 'title.js', 'player.js', 'admin.js']) assert(!scripts.includes(file), file);
+    let stale = false;
+    page.on('request', r => { if (r.url().endsWith('/api/titles/l2')) stale = true; });
+    let intercepted;
+    const pending = new Promise(resolve => { intercepted = resolve; });
+    await page.route('**/static/title.js', route => intercepted(route), { times: 1 });
+    await page.evaluate(() => { location.hash = '#/title/l2'; });
+    const delayed = await pending;
+    await page.goBack();
+    await page.locator('.hero .acts .btn:focus').waitFor();
+    await delayed.fallback();
+    await page.evaluate(() => { location.hash = '#/title/l1'; });
+    await page.locator('.tpage .acts .btn:focus').waitFor();
+    assert(!stale);
+    await page.goBack();
+    await page.locator('.hero .acts .btn:focus').waitFor();
+    await page.route('**/static/browse.js', route => route.abort(), { times: 1 });
+    await page.locator('.side a[href="#/discover/search"]').focus();
+    await page.keyboard.press('Enter');
+    await page.getByText('Kopyo could not open this screen.', { exact: false }).waitFor();
+    await page.locator('.empty button:focus').waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.search input').waitFor();
+    assert.equal(page.url(), 'https://kopyo.test/?hdr=1#/discover/search');
+    assert.equal(scripts.filter(s => s === 'browse.js').length, 2);
+    assert.equal(scripts.filter(s => s === 'tv.js').length, 2);
+  } else await page.goto('https://kopyo.test/#/discover/search');
   const banner = page.locator('.adm-status');
   await banner.waitFor();
   assert.equal(await banner.textContent(), activity);

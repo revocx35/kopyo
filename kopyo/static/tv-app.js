@@ -4,17 +4,28 @@ import { TV, act, button, dimRoom, enter, field, fill, get, h, ico, me, plainRoo
 import { navigation, banner, setActivityText } from './navigation.js';
 import { ghosts, forgetPlaces } from './cards.js';
 import { home } from './home.js';
-import { browse, discover } from './browse.js';
-import { title } from './title.js';
-import { play } from './player.js';
-import { account, admin, agents } from './admin.js';
 
 const app = document.getElementById('app');
 let shown = null, last = '', drawing = 0;
 
+class ScreenLoadError extends Error {}
+
+// Back can leave a screen while its module is still arriving.
+const lazy = (load, show) => async (v, arg) => {
+  let screen;
+  try { screen = await load(); }
+  catch { throw new ScreenLoadError('Kopyo could not open this screen. Try again to reload the page.'); }
+  return v.alive ? show(screen, v, arg) : null;
+};
+const browsing = () => import('./browse.js');
+const wall = kind => lazy(browsing, (m, v, x) => m.browse(v, kind, x));
 const SCREENS = {
-  home: v => home(v), discover: (v, x) => discover(v, x), movies: (v, x) => browse(v, 'movies', x), shows: (v, x) => browse(v, 'shows', x), library: (v, x) => browse(v, 'library', x), title: (v, k) => title(v, k),
-  play: (v, id) => play(v, Number(id), last), admin: v => admin(v), agents: v => agents(v), account: v => account(v, session),
+  home: v => home(v),
+  discover: lazy(browsing, (m, v, x) => m.discover(v, x)),
+  movies: wall('movies'), shows: wall('shows'), library: wall('library'),
+  title: lazy(() => import('./title.js'), (m, v, k) => m.title(v, k)),
+  play: lazy(() => import('./player.js'), (m, v, id) => m.play(v, Number(id), last)),
+  account: lazy(() => import('./admin.js'), (m, v) => m.account(v, session)),
 };
 // What stands there while a screen loads, in its shape.
 const waiting = name => name === 'play' ? h('main.player', h('.wait')) : ['home', 'title'].includes(name) ? h('main.ghosts', h('section.hero', h('.info', h('i.g.g-logo'), h('i.g.g-line'), h('i.g.g-line.short'), h('i.g.g-btn'))), name === 'home' && h('.shelves', h('section.shelf', h('.shead', h('i.g.g-head')), h('.srow', h('.strip.big', ghosts(6, '.wide'))))))
@@ -64,8 +75,11 @@ async function draw() {
     clearTimeout(slow);
     enter(null);
     document.body.dataset.view = 'oops';
+    // Older TVs remember a failed import for the life of the page.
+    const retry = e instanceof ScreenLoadError ? () => location.reload() : draw;
     fill(app, navigation(at), h('main.page', h('.empty.tall', h('h1', e.code === 404 ? 'That is not here' : 'This did not load'), h('p', e.message),
-      h('.acts', button('Try again', draw, 'pri'), h('a.btn', { href: '#/home' }, 'Home')))));
+      h('.acts', button('Try again', retry, 'pri'), h('a.btn', { href: '#/home' }, 'Home')))));
+    dispatchEvent(new CustomEvent('kopyo:shown', { detail: { entry, back: false } }));
     return;
   } finally { clearTimeout(slow); }
   if (mine !== drawing || !el) return;
