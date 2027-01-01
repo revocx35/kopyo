@@ -57,7 +57,11 @@ export async function play(view, id, back) {
 
   // -- the stream
   const same = mine => mine === wave && view.alive;
-  async function begin(position) {
+  // A dropped connection can outlast the stream's own retries. Keep the requested
+  // position, but let a newer seek or leaving the player cancel recovery.
+  const reconnect = [1000, 2000, 4000, 8000, 8000, 8000];
+  const transient = e => [0, 502, 503, 504].includes(e.code);
+  async function begin(position, attempt = 0) {
     const mine = pending = ++wave;
     wait.hidden = false; target = position;
     if (s) { const old = s; s = null; api('DELETE', '/api/play/' + old.id).catch(() => {}); }
@@ -65,7 +69,13 @@ export async function play(view, id, back) {
       const a = await post('/api/play', { media_id: id, position, caps: abilities, max_height: quality, ...(audio == null ? {} : { audio }) });
       if (!same(mine)) { api('DELETE', '/api/play/' + a.id).catch(() => {}); return; }
       await use(a, position, mine);
-    } catch (e) { if (same(mine)) fail(e.message); }
+    } catch (e) {
+      if (!same(mine)) return;
+      if (transient(e) && attempt < reconnect.length) {
+        await new Promise(resolve => setTimeout(resolve, reconnect[attempt]));
+        if (same(mine)) return begin(position, attempt + 1);
+      } else fail(e.message);
+    }
     if (pending === mine) pending = 0;
   }
   async function use(a, position, mine) {
@@ -117,6 +127,7 @@ export async function play(view, id, back) {
       if (!same(mine)) return;
       // 409: an older seek reached the server after this one and won there. Nobody waits for that one any more, so ask again.
       if (e.code === 409 && outrun++ < 3) { setTimeout(() => { if (same(mine)) seek(to, true); }, 200); return; }
+      if (transient(e)) return begin(to);
       if (e.code === 404 || e.code === 409 || e.code === 500) { s = null; begin(to); } else fail(e.message);
     }
     if (pending === mine) { pending = 0; outrun = 0; }

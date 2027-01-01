@@ -22,7 +22,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q -n 4        # 311 tests, about 40 s, needs ffmpeg and ffprobe
-/usr/local/bin/heavy node tests/captions.cjs  # 3 playback scenarios including selecting existing subtitles, with Playwright, Chromium and ffmpeg
+/usr/local/bin/heavy node tests/captions.cjs  # 3 playback scenarios including existing subtitles and TV reconnect, with Playwright, Chromium and ffmpeg
 /usr/local/bin/heavy node tests/ui.cjs   # 3 browser scenarios, needs Playwright and Chromium
 .venv/bin/ruff check kopyo tests
 KOPYO_DATA_DIR=./dev KOPYO_MEDIA_ROOTS=/path/to/media .venv/bin/python -m kopyo      # https://127.0.0.1:8460

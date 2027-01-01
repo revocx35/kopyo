@@ -9,7 +9,8 @@ const video = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i',
 async function check(browser, width, tv) {
   const page = await browser.newPage({ viewport: { width, height: 720 } });
   page.setDefaultTimeout(6000);
-  const errors = [];
+  const errors = [], recovery = [];
+  let disconnect = false;
   page.on('pageerror', e => errors.push(e.message));
   await page.route('**/*', route => {
     const url = new URL(route.request().url()).pathname;
@@ -21,7 +22,14 @@ async function check(browser, width, tv) {
           { ref: 'e45', lang: 'tr', forced: false, source: 'video' }], names: { en: 'English', tr: 'Turkish' }, delays: {} });
       case '/api/media/1/subtitles/one': return json({ cues: [[0, 60, 'Hello']] });
       case '/api/media/1/subtitles/e45': return json({ cues: [[0, 60, 'Merhaba']] });
-      case '/api/play': return json({ id: 'test', audios: [], mode: 'direct', offset: 0, url: '/video' });
+      case '/api/play':
+        if (disconnect) {
+          recovery.push(route.request().postDataJSON().position);
+          if (recovery.length === 1) return route.abort('internetdisconnected');
+          if (recovery.length === 2) return route.fulfill({ status: 503 });
+          disconnect = false;
+        }
+        return json({ id: 'test', audios: [], mode: 'direct', offset: 0, url: '/video' });
       case '/video': return route.fulfill({ contentType: 'video/webm', body: video });
       default:
         if (url.startsWith('/api/')) return json({});
@@ -62,6 +70,20 @@ async function check(browser, width, tv) {
   await page.locator('.fetch select').selectOption('tr');
   await page.locator('.fetch button').click();
   await page.locator('.cues span', { hasText: 'Merhaba' }).waitFor();
+  if (tv) {
+    await page.locator('video').evaluate(v => { v.currentTime = 24; });
+    await page.waitForFunction(() => document.querySelector('video').currentTime >= 24);
+    disconnect = true;
+    await page.locator('video').evaluate(v => v.dispatchEvent(new Event('error')));
+    await page.waitForResponse(r => r.url().endsWith('/api/play') && r.ok());
+    await page.waitForFunction(() => {
+      const v = document.querySelector('video');
+      return !v.paused && v.currentTime > 25 && document.querySelector('.oops').hidden;
+    });
+    assert.ok(recovery[0] >= 24);
+    assert.deepEqual(recovery, Array(3).fill(recovery[0]));
+    await page.locator('.cues span', { hasText: 'Merhaba' }).waitFor();
+  }
   assert.deepEqual(errors, []);
   await page.close();
 }

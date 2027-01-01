@@ -29,6 +29,8 @@ Full SBS files with two full-width views are converted to the left view for stre
 
 A session belongs to one player. Its ffmpeg is paused when far enough ahead, watched segments are deleted, and it ends 75 seconds after the last sign of life. Seeking outside the buffer starts a new *generation* at that place, so the page's clock is `offset + currentTime`. A newer seek makes an older one answer 409. If they arrive in the wrong order, the page asks for the newer one again. Progress saves carry the time they were taken, so a delayed one cannot undo a newer one or a mark set by hand.
 
+If a connection drops while starting or replacing a stream, the web and TV players retry at the requested position for about 31 seconds of backoff. A newer seek or leaving the screen cancels the pending retry.
+
 **Intros and credits** come from chapter names, else from comparing sound: chromaprint fingerprints of the episodes of a season, where the longest stretch two episodes share near the start is the theme song. In longer seasons several pairs must agree.
 
 **Subtitles** come from files next to the video, text tracks inside it, and downloads. The page only gets plain cues as JSON. Asking for a language in the player selects an existing full track when available. For shows it also requests missing episodes. The player reports slow extraction and retries gateway timeouts while the server fills its cache.
