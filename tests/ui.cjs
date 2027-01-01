@@ -31,7 +31,7 @@ async function check(browser, width, tv) {
       case '/api/play':
         caps = route.request().postDataJSON().caps;
         starts++;
-        return route.fulfill({ status: 503, json: { detail: 'Test stream unavailable' } });
+        return route.fulfill({ status: 422, json: { detail: 'Test stream unavailable' } });
       case '/api/logout':
         proxy = true;
         return route.fulfill({ contentType: 'text/html', body: '<title>Sign in</title>' });
