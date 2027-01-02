@@ -80,3 +80,27 @@ def test_sandbox_restarts_without_worker_and_cancels(admin, library, monkeypatch
             assert not jobs.sandboxes and not db.request(rid)["token_hash"]
 
     admin.portal.call(run)
+
+
+def test_broker_workspace(tmp_path, monkeypatch):
+    import pytest
+
+    from sandbox import workspace as ws
+
+    monkeypatch.setattr(ws, "DISK", tmp_path)
+    with pytest.raises(RuntimeError, match="mount"):
+        ws.storage()
+    monkeypatch.setattr(type(tmp_path), "is_mount", lambda path: path == tmp_path)
+    owners = []
+    monkeypatch.setattr(ws.os, "chown", lambda path, uid, gid: owners.append((uid, gid)))
+    with ws.workspace() as path:
+        assert owners == [(11001, 11001)]
+        (path / "partial").touch()
+    assert not path.exists()
+    orphan = ws.storage() / "job-abandoned"
+    orphan.mkdir()
+    keep = tmp_path / "keep"
+    keep.touch()
+    (orphan / "link").symlink_to(keep)
+    ws.clean_orphans()
+    assert keep.exists() and not orphan.exists()

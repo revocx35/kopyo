@@ -22,7 +22,7 @@ One streaming app: plays a local library, sends requests to Radarr/Sonarr (separ
 ## Commands
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q -n 4        # 315 tests, about 40 s, needs ffmpeg and ffprobe
+.venv/bin/python -m pytest -q -n 4        # 316 tests, about 40 s, needs ffmpeg and ffprobe
 /usr/local/bin/heavy node tests/captions.cjs  # 3 playback scenarios including existing subtitles and TV reconnect, with Playwright, Chromium and ffmpeg
 /usr/local/bin/heavy node tests/ui.cjs   # 3 browser scenarios, needs Playwright and Chromium
 .venv/bin/ruff check kopyo tests
@@ -82,4 +82,4 @@ On the dev host, run docker builds and headless browsers through `/usr/local/bin
 - In `tv.css`, animate only `transform` and `opacity`. No CSS masks, blurred shadows or colour transitions on anything large, and no custom property that changes on `body`: each made the real TV stutter. `test_tv.py` checks the worst of these.
 - Testing `/tv`: Chromium snapshot `Linux_x64/782790` is that version. It has no H.264, so use a VP9 file, and its DevTools ignore WebSocket pings (switch keepalive off). The keys are arrows, Enter, and Escape for Back.
 - Tizen's own functions (`tizen`, `webapis`) are not promised to pages that come from a server. What needs them happens in `tizen/app/start.js`, which passes HDR on as `/tv?hdr=1`.
-- Built-in Hermes uses ACP over hermes.sock. Keep provider credentials and Docker control outside job containers. Count ACP activity before silent-job recovery.
+- Built-in Hermes uses ACP over hermes.sock. Keep provider credentials and Docker control outside job containers. Count ACP activity before silent-job recovery. Keep the private disk-backed job directory separate from Hermes state. Never fall back to the system disk.

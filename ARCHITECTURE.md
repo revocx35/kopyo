@@ -114,6 +114,7 @@ Accepted: the certificate is self-signed unless one is supplied; service keys li
 
 ## Built-in Hermes
 The optional builtin-hermes runner uses one ACP stream per request over a private Unix socket.
+The broker mounts a fresh directory from the dedicated 100 GiB scratch volume at /work. Hermes keeps its session in a separate 512 MiB memory filesystem at /state. The broker removes job files on exit and clears abandoned directories on startup after removing stale containers.
 A host broker starts a disposable, unprivileged Docker container with no network interface except loopback.
 Closing ACP ends the job environment. New turns use the same ACP session. After a restart ADM starts a fresh
 sandbox with a fresh job token and retains imported dub targets. The broker exposes only three job sockets

@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
+from workspace import clean_orphans, workspace
 
 DATA = Path(os.environ.get("ADM_DATA", "/var/lib/kopyo-hermes"))
 PRIVATE = DATA.parent / "kopyo-jobs"
@@ -135,6 +136,7 @@ async def launch(reader, writer):
 
 async def run_job(reader, writer, name):
     async with slots, contextlib.AsyncExitStack() as stack:
+        work = stack.enter_context(workspace())
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=PRIVATE, prefix="adm-")))
         directory.chmod(0o711)
         for key, handler in (("adm", lambda r, w: connect(r, w, True)), ("web", connect)):
@@ -154,7 +156,8 @@ async def run_job(reader, writer, name):
             "docker", "run", "--rm", "--init", "--pull=never", "--name", name, "-i", "--network=none",
             "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=11001:11001", "--label=kopyo.hermes=job", "--read-only",
             "--pids-limit=384", "--memory=5g", "--memory-swap=5g", "--cpus=3", "--shm-size=256m",
-            "--tmpfs=/work:uid=11001,gid=11001,size=3g,exec", "--tmpfs=/tmp:size=512m",
+            "-v", f"{work}:/work:rw", "--env=HERMES_HOME=/state/.hermes",
+            "--tmpfs=/state:uid=11001,gid=11001,size=512m", "--tmpfs=/tmp:size=512m",
             "-v", f"{directory}:/links:ro", "--log-driver=none", "kopyo-hermes:1",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         try:
@@ -200,6 +203,7 @@ async def main():
         raise SystemExit("Docker unavailable")
     for cid in ids.decode().split():
         await remove_job(cid)
+    await asyncio.to_thread(clean_orphans)
     for directory in PRIVATE.glob("adm-*"):
         if directory.is_dir():
             for child in directory.iterdir():
